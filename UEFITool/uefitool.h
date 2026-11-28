@@ -68,6 +68,7 @@ public:
     ~UEFITool();
 
     void openImageFile(QString path);
+    USTATUS saveImageFile(QString path, bool interactive = false);
     void setProgramPath(QString path) { currentProgramPath = path; }
 
     void readSettings();
@@ -110,6 +111,7 @@ private slots:
     void replaceBody();
 
     void rebuild();
+    void doNotRebuild();
 
     void remove();
 
@@ -207,6 +209,7 @@ private:
     void showFitTable();
     void showSecurityInfo();
     void showBuilderMessages();
+    void showOperationsMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);
     

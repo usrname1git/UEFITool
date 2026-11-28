@@ -79,6 +79,10 @@ typedef size_t USTATUS;
 #define U_ZLIB_DECOMPRESSION_FAILED       56
 #define U_INVALID_STORE                   57
 #define U_BROTLI_DECOMPRESSION_FAILED     58
+#define U_GZIP_COMPRESSION_FAILED         59
+#define U_ZLIB_COMPRESSION_FAILED         60
+#define U_BROTLI_COMPRESSION_FAILED       61
+#define U_BAD_RELOCATION_ENTRY            62
 
 #define U_INVALID_MANIFEST                251
 #define U_UNKNOWN_MANIFEST_HEADER_VERSION 252

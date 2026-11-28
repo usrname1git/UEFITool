@@ -41,6 +41,7 @@ typedef struct FILE_PARSING_DATA_ {
 typedef struct GUIDED_SECTION_PARSING_DATA_ {
     EFI_GUID guid;
     UINT32   dictionarySize;
+    UINT8    algorithm;
 } GUIDED_SECTION_PARSING_DATA;
 
 typedef struct FREEFORM_GUIDED_SECTION_PARSING_DATA_ {

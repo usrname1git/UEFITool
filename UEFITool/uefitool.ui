@@ -378,6 +378,7 @@
      <addaction name="actionExtract"/>
      <addaction name="separator"/>
      <addaction name="actionRebuild"/>
+     <addaction name="actionDoNotRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
     </widget>
@@ -390,6 +391,8 @@
      <addaction name="menuHashActions"/>
      <addaction name="separator"/>
      <addaction name="actionExtract"/>
+     <addaction name="separator"/>
+     <addaction name="actionReplace"/>
     </widget>
     <widget class="QMenu" name="menuVolumeActions">
      <property name="title">
@@ -407,11 +410,14 @@
      <addaction name="actionExtractBody"/>
      <addaction name="separator"/>
      <addaction name="actionRebuild"/>
+     <addaction name="actionDoNotRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionInsertInto"/>
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="separator"/>
+     <addaction name="actionRemove"/>
     </widget>
     <widget class="QMenu" name="menuFileActions">
      <property name="title">
@@ -429,6 +435,7 @@
      <addaction name="actionExtractBody"/>
      <addaction name="separator"/>
      <addaction name="actionRebuild"/>
+     <addaction name="actionDoNotRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionInsertInto"/>
      <addaction name="actionInsertBefore"/>
@@ -456,6 +463,7 @@
      <addaction name="actionExtractUncompressed"/>
      <addaction name="separator"/>
      <addaction name="actionRebuild"/>
+     <addaction name="actionDoNotRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionInsertInto"/>
      <addaction name="actionInsertBefore"/>
@@ -576,6 +584,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+I</string>
+   </property>
+  </action>
+  <action name="actionDoNotRebuild">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Do &amp;not rebuild</string>
    </property>
   </action>
   <action name="actionInsertBefore">

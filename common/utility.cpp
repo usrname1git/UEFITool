@@ -190,6 +190,19 @@ UString errorCodeToUString(USTATUS errorCode)
         case U_STORES_NOT_FOUND:                return UString("Stores not found");
         case U_INVALID_STORE_SIZE:              return UString("Invalid store size");
         case U_INVALID_STORE:                   return UString("Invalid store");
+        case U_PEI_CORE_ENTRY_POINT_NOT_FOUND:  return UString("PEI Core entry point not found");
+        case U_UNKNOWN_COMPRESSION_ALGORITHM:   return UString("Unknown compression algorithm");
+        case U_NOTHING_TO_PATCH:                return UString("Nothing to patch");
+        case U_UNKNOWN_PATCH_TYPE:              return UString("Unknown patch type");
+        case U_PATCH_OFFSET_OUT_OF_BOUNDS:      return UString("Patch offset out of bounds");
+        case U_INVALID_SYMBOL:                  return UString("Invalid symbol");
+        case U_GZIP_DECOMPRESSION_FAILED:       return UString("GZip decompression failed");
+        case U_ZLIB_DECOMPRESSION_FAILED:       return UString("Zlib decompression failed");
+        case U_BROTLI_DECOMPRESSION_FAILED:     return UString("Brotli decompression failed");
+        case U_GZIP_COMPRESSION_FAILED:         return UString("GZip compression failed");
+        case U_ZLIB_COMPRESSION_FAILED:         return UString("Zlib compression failed");
+        case U_BROTLI_COMPRESSION_FAILED:       return UString("Brotli compression failed");
+        case U_BAD_RELOCATION_ENTRY:            return UString("Bad relocation entry");
         default:                                return usprintf("Unknown error %02lX", errorCode);
     }
 }

@@ -84,6 +84,7 @@ markingEnabled(true)
     connect(ui->actionReplaceBody, SIGNAL(triggered()), this, SLOT(replaceBody()));
     connect(ui->actionRemove, SIGNAL(triggered()), this, SLOT(remove()));
     connect(ui->actionRebuild, SIGNAL(triggered()), this, SLOT(rebuild()));
+    connect(ui->actionDoNotRebuild, SIGNAL(triggered()), this, SLOT(doNotRebuild()));
     connect(ui->actionMessagesCopy, SIGNAL(triggered()), this, SLOT(copyMessage()));
     connect(ui->actionMessagesCopyAll, SIGNAL(triggered()), this, SLOT(copyAllMessages()));
     connect(ui->actionMessagesClear, SIGNAL(triggered()), this, SLOT(clearMessages()));
@@ -171,6 +172,7 @@ void UEFITool::init()
     // Clear components
     ui->parserMessagesListWidget->clear();
     ui->finderMessagesListWidget->clear();
+    ui->builderMessagesListWidget->clear();
     ui->fitTableWidget->clear();
     ui->fitTableWidget->setRowCount(0);
     ui->fitTableWidget->setColumnCount(0);
@@ -189,6 +191,7 @@ void UEFITool::init()
     setWindowTitle(tr("UEFITool %1").arg(version));
     
     // Disable menus
+    ui->actionSaveImageFile->setEnabled(false);
     ui->actionSearch->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
@@ -436,21 +439,27 @@ void UEFITool::populateUi(const QModelIndex &current)
     ui->actionUncompressedHashSha512->setDisabled(model->hasEmptyUncompressedData(current));
     ui->actionUncompressedHashSm3->setDisabled(model->hasEmptyUncompressedData(current));
     
-    // Disable rebuild for now
-    //ui->actionRebuild->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-    //ui->actionReplace->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-    
-    //ui->actionRebuild->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    // Enable editing actions
+    const bool isEditableStore = (type == Types::VssStore
+                                  || type == Types::Vss2Store
+                                  || type == Types::FtwStore
+                                  || type == Types::FdcStore
+                                  || type == Types::SysFStore
+                                  || type == Types::EvsaStore
+                                  || type == Types::PhoenixFlashMapStore
+                                  || type == Types::CmdbStore);
     ui->actionExtractBody->setDisabled(model->hasEmptyBody(current));
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
-    //ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionInsertInto->setEnabled((type == Types::Volume && subtype != Subtypes::UnknownVolume) ||
-    //    (type == Types::File && subtype != EFI_FV_FILETYPE_ALL && subtype != EFI_FV_FILETYPE_RAW && subtype != EFI_FV_FILETYPE_PAD) ||
-    //    (type == Types::Section && (subtype == EFI_SECTION_COMPRESSION || subtype == EFI_SECTION_GUID_DEFINED || subtype == EFI_SECTION_DISPOSABLE)));
-    //ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionReplace->setEnabled((type == Types::Region && subtype != Subtypes::DescriptorRegion) || type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionReplaceBody->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    ui->actionRebuild->setEnabled(type == Types::Region || type == Types::Volume || type == Types::File || type == Types::Section);
+    ui->actionDoNotRebuild->setEnabled(type == Types::Region || type == Types::Volume || type == Types::File || type == Types::Section);
+    ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    ui->actionInsertInto->setEnabled((type == Types::Volume && (subtype == Subtypes::Ffs2Volume || subtype == Subtypes::Ffs3Volume))
+                                     || (type == Types::File && subtype != EFI_FV_FILETYPE_ALL && subtype != EFI_FV_FILETYPE_RAW && subtype != EFI_FV_FILETYPE_PAD)
+                                     || (type == Types::Section && (subtype == EFI_SECTION_COMPRESSION || subtype == EFI_SECTION_GUID_DEFINED || subtype == EFI_SECTION_DISPOSABLE)));
+    ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionReplace->setEnabled(type == Types::Region || type == Types::Padding || type == Types::Volume || type == Types::File || type == Types::Section || isEditableStore);
+    ui->actionReplaceBody->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section || isEditableStore);
     
     ui->menuMessageActions->setEnabled(false);
 }
@@ -680,7 +689,48 @@ void UEFITool::goToData()
 
 void UEFITool::insert(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid() || !ffsOps)
+        return;
+
+    UINT8 type = model->type(index);
+    QString path;
+    if ((type == Types::Volume && mode == CREATE_MODE_PREPEND)
+        || (type == Types::File && (mode == CREATE_MODE_BEFORE || mode == CREATE_MODE_AFTER))) {
+        path = QFileDialog::getOpenFileName(this, tr("Select FFS file to insert"), currentDir, tr("FFS files (*.ffs *.bin);;All files (*)"));
+    }
+    else {
+        path = QFileDialog::getOpenFileName(this, tr("Select section to insert"), currentDir, tr("Section files (*.sct *.bin);;All files (*)"));
+    }
+
+    if (path.trimmed().isEmpty())
+        return;
+
+    QFileInfo fileInfo(path);
+    if (!fileInfo.exists()) {
+        ui->statusBar->showMessage(tr("Please select existing file"));
+        return;
+    }
+
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Insertion failed"), tr("Can't open input file for reading"), QMessageBox::Ok);
+        return;
+    }
+    QByteArray buffer = inputFile.readAll();
+    inputFile.close();
+
+    ffsOps->clearMessages();
+    USTATUS result = ffsOps->insert(index, buffer, mode);
+    showOperationsMessages();
+    if (result) {
+        QMessageBox::critical(this, tr("Insertion failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    currentDir = fileInfo.absolutePath();
+    ui->actionSaveImageFile->setEnabled(true);
+    ui->statusBar->showMessage(tr("Inserted: %1").arg(fileInfo.fileName()));
 }
 
 void UEFITool::insertInto()
@@ -710,7 +760,70 @@ void UEFITool::replaceBody()
 
 void UEFITool::replace(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid() || !ffsOps)
+        return;
+
+    UINT8 type = model->type(index);
+    UINT8 subtype = model->subtype(index);
+    QString path;
+    if (mode == REPLACE_MODE_AS_IS) {
+        switch (type) {
+            case Types::Region:  path = QFileDialog::getOpenFileName(this, tr("Select region file to replace with"), currentDir, tr("Region files (*.rgn *.bin);;All files (*)")); break;
+            case Types::Padding: path = QFileDialog::getOpenFileName(this, tr("Select padding file to replace with"), currentDir, tr("Padding files (*.pad *.bin);;All files (*)")); break;
+            case Types::Volume:  path = QFileDialog::getOpenFileName(this, tr("Select volume file to replace with"), currentDir, tr("Volume files (*.vol *.bin);;All files (*)")); break;
+            case Types::File:    path = QFileDialog::getOpenFileName(this, tr("Select FFS file to replace with"), currentDir, tr("FFS files (*.ffs *.bin);;All files (*)")); break;
+            case Types::Section: path = QFileDialog::getOpenFileName(this, tr("Select section file to replace with"), currentDir, tr("Section files (*.sct *.bin);;All files (*)")); break;
+            default:             path = QFileDialog::getOpenFileName(this, tr("Select file to replace with"), currentDir, tr("Binary files (*.bin);;All files (*)")); break;
+        }
+    }
+    else if (mode == REPLACE_MODE_BODY) {
+        switch (type) {
+            case Types::Volume:  path = QFileDialog::getOpenFileName(this, tr("Select volume body file to replace with"), currentDir, tr("Volume body files (*.vbd *.bin);;All files (*)")); break;
+            case Types::File:    path = QFileDialog::getOpenFileName(this, tr("Select FFS file body to replace with"), currentDir, tr("FFS file body files (*.fbd *.bin);;All files (*)")); break;
+            case Types::Section:
+                if (subtype == EFI_SECTION_FIRMWARE_VOLUME_IMAGE)
+                    path = QFileDialog::getOpenFileName(this, tr("Select volume file to replace body with"), currentDir, tr("Volume files (*.vol *.bin);;All files (*)"));
+                else if (subtype == EFI_SECTION_PE32 || subtype == EFI_SECTION_TE || subtype == EFI_SECTION_PIC)
+                    path = QFileDialog::getOpenFileName(this, tr("Select EFI executable to replace body with"), currentDir, tr("EFI executable files (*.efi *.bin);;All files (*)"));
+                else
+                    path = QFileDialog::getOpenFileName(this, tr("Select file to replace section body with"), currentDir, tr("Binary files (*.bin);;All files (*)"));
+                break;
+            default:             path = QFileDialog::getOpenFileName(this, tr("Select file to replace body with"), currentDir, tr("Binary files (*.bin);;All files (*)")); break;
+        }
+    }
+    else {
+        return;
+    }
+
+    if (path.trimmed().isEmpty())
+        return;
+
+    QFileInfo fileInfo(path);
+    if (!fileInfo.exists()) {
+        ui->statusBar->showMessage(tr("Please select existing file"));
+        return;
+    }
+
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("Can't open input file for reading"), QMessageBox::Ok);
+        return;
+    }
+    QByteArray buffer = inputFile.readAll();
+    inputFile.close();
+
+    ffsOps->clearMessages();
+    USTATUS result = ffsOps->replace(index, buffer, mode);
+    showOperationsMessages();
+    if (result) {
+        QMessageBox::critical(this, tr("Replacement failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    currentDir = fileInfo.absolutePath();
+    ui->actionSaveImageFile->setEnabled(true);
+    ui->statusBar->showMessage(tr("Replaced with: %1").arg(fileInfo.fileName()));
 }
 
 void UEFITool::extractAsIs()
@@ -798,12 +911,53 @@ void UEFITool::extract(const UINT8 mode)
 
 void UEFITool::rebuild()
 {
-    
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid() || !ffsOps)
+        return;
+
+    ffsOps->clearMessages();
+    USTATUS result = ffsOps->rebuild(index);
+    showOperationsMessages();
+    if (result) {
+        QMessageBox::critical(this, tr("Rebuild failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    ui->actionSaveImageFile->setEnabled(true);
+}
+
+void UEFITool::doNotRebuild()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid() || !ffsOps)
+        return;
+
+    ffsOps->clearMessages();
+    USTATUS result = ffsOps->doNotRebuild(index);
+    showOperationsMessages();
+    if (result) {
+        QMessageBox::critical(this, tr("Do not rebuild failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    ui->actionSaveImageFile->setEnabled(true);
 }
 
 void UEFITool::remove()
 {
-    
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid() || !ffsOps)
+        return;
+
+    ffsOps->clearMessages();
+    USTATUS result = ffsOps->remove(index);
+    showOperationsMessages();
+    if (result) {
+        QMessageBox::critical(this, tr("Remove failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    ui->actionSaveImageFile->setEnabled(true);
 }
 
 void UEFITool::about()
@@ -842,7 +996,57 @@ void UEFITool::exit()
 
 void UEFITool::saveImageFile()
 {
-    
+    if (!model || !ffsBuilder)
+        return;
+
+    QString path = QFileDialog::getSaveFileName(this, tr("Save BIOS image file"), currentDir, tr("BIOS image files (*.rom *.bin *.cap *.bio *.fd *.wph *.dec);;All files (*)"));
+    if (path.trimmed().isEmpty())
+        return;
+
+    saveImageFile(path, true);
+}
+
+USTATUS UEFITool::saveImageFile(QString path, bool interactive)
+{
+    if (path.trimmed().isEmpty() || !model || !ffsBuilder)
+        return U_INVALID_PARAMETER;
+
+    QByteArray reconstructed;
+    ffsBuilder->clearMessages();
+    USTATUS result = ffsBuilder->build(model->index(0, 0), reconstructed);
+    showBuilderMessages();
+    if (result) {
+        if (interactive)
+            QMessageBox::critical(this, tr("Image reconstruction failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return result;
+    }
+
+    QFile outputFile(path);
+    if (!outputFile.open(QFile::WriteOnly)) {
+        if (interactive)
+            QMessageBox::critical(this, tr("Save failed"), tr("Can't open output file for rewriting"), QMessageBox::Ok);
+        return U_FILE_WRITE;
+    }
+
+    outputFile.resize(0);
+    qint64 written = outputFile.write(reconstructed);
+    outputFile.close();
+    if (written != reconstructed.size()) {
+        if (interactive)
+            QMessageBox::critical(this, tr("Save failed"), tr("Failed to write complete reconstructed image"), QMessageBox::Ok);
+        return U_FILE_WRITE;
+    }
+
+    currentDir = QFileInfo(path).absolutePath();
+    ui->statusBar->showMessage(tr("Saved: %1").arg(QFileInfo(path).fileName()));
+
+    if (interactive) {
+        if (QMessageBox::Yes == QMessageBox::information(this, tr("Image saved"), tr("Open reconstructed file?"), QMessageBox::Yes, QMessageBox::No)) {
+            openImageFile(path);
+        }
+    }
+
+    return U_SUCCESS;
 }
 
 void UEFITool::onDockStateChange(const bool topLevel)
@@ -1074,6 +1278,9 @@ void UEFITool::openImageFile(QString path)
     // ... and other operations
     delete ffsOps;
     ffsOps = new FfsOperations(model);
+    delete ffsBuilder;
+    ffsBuilder = new FfsBuilder(model);
+    ui->actionSaveImageFile->setEnabled(true);
     // ... and reports
     delete ffsReport;
     ffsReport = new FfsReport(model);
@@ -1253,6 +1460,28 @@ void UEFITool::showBuilderMessages()
         ui->builderMessagesListWidget->addItem(item);
     }
     
+    if (!messages.empty()) {
+        enableDock(ui->builderMessagesDock, true);
+        ui->builderMessagesDock->raise();
+        ui->builderMessagesListWidget->scrollToBottom();
+    }
+}
+
+void UEFITool::showOperationsMessages()
+{
+    if (!ffsOps)
+        return;
+
+    std::vector<std::pair<QString, QModelIndex> > messages = ffsOps->getMessages();
+    if (messages.empty())
+        return;
+
+    for (const auto &msg : messages) {
+        QListWidgetItem* item = new QListWidgetItem(msg.first, NULL, 0);
+        item->setData(Qt::UserRole, QByteArray((const char*)&msg.second, sizeof(msg.second)));
+        ui->builderMessagesListWidget->addItem(item);
+    }
+
     enableDock(ui->builderMessagesDock, true);
     ui->builderMessagesDock->raise();
     ui->builderMessagesListWidget->scrollToBottom();
