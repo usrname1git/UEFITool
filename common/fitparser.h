@@ -33,7 +33,7 @@ class FitParser
 public:
     // Default constructor and destructor
     FitParser(TreeModel* treeModel, FfsParser* parser) : model(treeModel), ffsParser(parser),
-        bgAcmFound(false), bgKeyManifestFound(false), bgBootPolicyFound(false) {}
+        fitOffset(0), bgAcmFound(false), bgKeyManifestFound(false), bgBootPolicyFound(false) {}
     ~FitParser() {}
 
     // Returns messages
@@ -43,6 +43,10 @@ public:
 
     // Obtain parsed FIT table
     std::vector<std::pair<std::vector<UString>, UModelIndex> > getFitTable() const { return fitTable; }
+    UModelIndex getFitIndex() const { return fitIndex; }
+    UINT32 getFitOffset() const { return fitOffset; }
+    std::vector<INTEL_FIT_ENTRY> getFitEntries() const { return fitEntries; }
+    bool hasBootGuard() const { return bgAcmFound || bgKeyManifestFound || bgBootPolicyFound; }
     
     // Obtain security info
     UString getSecurityInfo() const { return securityInfo; }
@@ -56,6 +60,9 @@ private:
     std::vector<std::pair<UString, UModelIndex> > messagesVector;
     
     std::vector<std::pair<std::vector<UString>, UModelIndex> > fitTable;
+    UModelIndex fitIndex;
+    UINT32 fitOffset;
+    std::vector<INTEL_FIT_ENTRY> fitEntries;
     bool bgAcmFound;
     bool bgKeyManifestFound;
     bool bgBootPolicyFound;
@@ -89,6 +96,10 @@ public:
 
     // Obtain parsed FIT table
     std::vector<std::pair<std::vector<UString>, UModelIndex> > getFitTable() const { return std::vector<std::pair<std::vector<UString>, UModelIndex> >(); }
+    UModelIndex getFitIndex() const { return UModelIndex(); }
+    UINT32 getFitOffset() const { return 0; }
+    std::vector<INTEL_FIT_ENTRY> getFitEntries() const { return std::vector<INTEL_FIT_ENTRY>(); }
+    bool hasBootGuard() const { return false; }
     
     // Obtain security info
     UString getSecurityInfo() const { return UString(); }

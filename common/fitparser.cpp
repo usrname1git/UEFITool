@@ -33,6 +33,9 @@ USTATUS FitParser::parseFit(const UModelIndex & index)
 {
     // Reset parser state
     fitTable.clear();
+    fitIndex = UModelIndex();
+    fitOffset = 0;
+    fitEntries.clear();
     securityInfo = "";
     bgAcmFound = false;
     bgKeyManifestFound = false;
@@ -47,15 +50,17 @@ USTATUS FitParser::parseFit(const UModelIndex & index)
     }
     
     // Search for FIT
-    UModelIndex fitIndex;
-    UINT32 fitOffset;
-    findFitRecursive(index, fitIndex, fitOffset);
+    UModelIndex foundFitIndex;
+    UINT32 foundFitOffset = 0;
+    findFitRecursive(index, foundFitIndex, foundFitOffset);
     
     // FIT not found
-    if (!fitIndex.isValid()) {
+    if (!foundFitIndex.isValid()) {
         // Nothing to parse further
         return U_SUCCESS;
     }
+    fitIndex = foundFitIndex;
+    fitOffset = foundFitOffset;
     // Explicitly set the item containing FIT as fixed
     model->setFixed(fitIndex, true);
     
@@ -95,6 +100,7 @@ USTATUS FitParser::parseFit(const UModelIndex & index)
     }
     
     // Add FIT header
+    fitEntries.push_back(*fitHeader);
     std::vector<UString> currentStrings;
     currentStrings.push_back(UString("_FIT_            "));
     currentStrings.push_back(usprintf("%08Xh", fitSize));
@@ -175,6 +181,7 @@ USTATUS FitParser::parseFit(const UModelIndex & index)
         }
         
         // Add entry to fitTable
+        fitEntries.push_back(*currentEntry);
         currentStrings.push_back(usprintf("%016" PRIX64 "h", currentEntry->Address));
         currentStrings.push_back(usprintf("%08Xh", currentEntrySize));
         currentStrings.push_back(usprintf("%04Xh", currentEntry->Version));

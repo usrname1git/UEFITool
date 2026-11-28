@@ -28,6 +28,7 @@ namespace Actions
         Remove,
         Rebuild,
         Rebase,
+        DoNotRebuild,
     };
 }
 

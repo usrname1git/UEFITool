@@ -41,6 +41,8 @@ SET(PROJECT_SOURCES
  ../common/nvramparser.cpp
  ../common/meparser.cpp
  ../common/ffsops.cpp
+ ../common/ffscompress.cpp
+ ../common/fiteditor.cpp
  ../common/types.cpp
  ../common/descriptor.cpp
  ../common/ffs.cpp
@@ -64,6 +66,29 @@ SET(PROJECT_SOURCES
  ../common/brotli/dec/prefix.c
  ../common/brotli/dec/state.c
  ../common/brotli/dec/static_init.c
+ ../common/brotli/enc/backward_references.c
+ ../common/brotli/enc/backward_references_hq.c
+ ../common/brotli/enc/bit_cost.c
+ ../common/brotli/enc/block_splitter.c
+ ../common/brotli/enc/brotli_bit_stream.c
+ ../common/brotli/enc/cluster.c
+ ../common/brotli/enc/command.c
+ ../common/brotli/enc/compound_dictionary.c
+ ../common/brotli/enc/compress_fragment.c
+ ../common/brotli/enc/compress_fragment_two_pass.c
+ ../common/brotli/enc/dictionary_hash.c
+ ../common/brotli/enc/encode.c
+ ../common/brotli/enc/encoder_dict.c
+ ../common/brotli/enc/entropy_encode.c
+ ../common/brotli/enc/fast_log.c
+ ../common/brotli/enc/histogram.c
+ ../common/brotli/enc/literal_cost.c
+ ../common/brotli/enc/memory.c
+ ../common/brotli/enc/metablock.c
+ ../common/brotli/enc/static_dict.c
+ ../common/brotli/enc/static_dict_lut.c
+ ../common/brotli/enc/static_init.c
+ ../common/brotli/enc/utf8_util.c
  ../common/LZMA/LzmaCompress.c
  ../common/LZMA/LzmaDecompress.c
  ../common/LZMA/SDK/C/CpuArch.c
@@ -130,7 +155,7 @@ SET_SOURCE_FILES_PROPERTIES(icons/uefitool.icns PROPERTIES MACOSX_PACKAGE_LOCATI
 
 ADD_EXECUTABLE(UEFITool ${PROJECT_HEADERS} ${PROJECT_FORMS} ${PROJECT_SOURCES})
 
-TARGET_INCLUDE_DIRECTORIES(UEFITool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+TARGET_INCLUDE_DIRECTORIES(UEFITool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include/brotli")
 
 TARGET_LINK_LIBRARIES(UEFITool PRIVATE Qt6::Widgets)
 
@@ -141,7 +166,7 @@ IF(BUILD_TESTING AND BUILD_UI_TESTS)
  SET(DOCK_TEST_SOURCES ${PROJECT_SOURCES})
  LIST(FILTER DOCK_TEST_SOURCES EXCLUDE REGEX "uefitool_main\\.cpp$")
  ADD_EXECUTABLE(dock_layout_tests ../tests/dock_layout_tests.cpp ${PROJECT_HEADERS} ${PROJECT_FORMS} ${DOCK_TEST_SOURCES})
- TARGET_INCLUDE_DIRECTORIES(dock_layout_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ TARGET_INCLUDE_DIRECTORIES(dock_layout_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include/brotli")
  TARGET_LINK_LIBRARIES(dock_layout_tests PRIVATE Qt6::Widgets QHexView)
  IF(TARGET Qt6::QOffscreenIntegrationPlugin)
   QT_IMPORT_PLUGINS(dock_layout_tests INCLUDE Qt6::QOffscreenIntegrationPlugin)
@@ -152,6 +177,20 @@ IF(BUILD_TESTING AND BUILD_UI_TESTS)
   SET_TESTS_PROPERTIES(dock_layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 30)
  ELSE()
   SET_TESTS_PROPERTIES(dock_layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+ ENDIF()
+
+ ADD_EXECUTABLE(editor_ui_tests ../tests/editor_ui_tests.cpp ${PROJECT_HEADERS} ${PROJECT_FORMS} ${DOCK_TEST_SOURCES})
+ TARGET_INCLUDE_DIRECTORIES(editor_ui_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include" "${CMAKE_CURRENT_SOURCE_DIR}/../common/brotli/include/brotli")
+ TARGET_LINK_LIBRARIES(editor_ui_tests PRIVATE Qt6::Widgets QHexView)
+ IF(TARGET Qt6::QOffscreenIntegrationPlugin)
+  QT_IMPORT_PLUGINS(editor_ui_tests INCLUDE Qt6::QOffscreenIntegrationPlugin)
+ ENDIF()
+ SET_TARGET_PROPERTIES(editor_ui_tests PROPERTIES AUTOMOC ON AUTOUIC ON)
+ ADD_TEST(NAME editor_ui COMMAND editor_ui_tests)
+ IF(WIN32)
+  SET_TESTS_PROPERTIES(editor_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 30)
+ ELSE()
+  SET_TESTS_PROPERTIES(editor_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
  ENDIF()
 ENDIF()
 

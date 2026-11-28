@@ -39,12 +39,22 @@
 #include <QTreeView>
 #include <QUrl>
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+
 #include "../common/basetypes.h"
 #include "../common/utility.h"
 #include "../common/ffs.h"
 #include "../common/ffsparser.h"
 #include "../common/ffsops.h"
 #include "../common/ffsbuilder.h"
+#include "../common/fiteditor.h"
 #include "../common/ffsreport.h"
 #include "../common/guiddatabase.h"
 
@@ -68,6 +78,10 @@ public:
     ~UEFITool();
 
     void openImageFile(QString path);
+    USTATUS saveImageFile(QString path, bool interactive = false);
+    USTATUS applyFitEntries(const std::vector<INTEL_FIT_ENTRY>& entries);
+    USTATUS regenerateFitMicrocodes();
+    std::vector<INTEL_FIT_ENTRY> fitEntries() const { return currentFitEntries; }
     void setProgramPath(QString path) { currentProgramPath = path; }
 
     void readSettings();
@@ -110,8 +124,15 @@ private slots:
     void replaceBody();
 
     void rebuild();
+    void doNotRebuild();
 
     void remove();
+
+    void fitAddEntry();
+    void fitEditEntry();
+    void fitRemoveEntry();
+    void fitRegenerateMicrocodes();
+    void updateFitToolbarState();
 
     void copyMessage();
     void copyAllMessages();
@@ -196,6 +217,20 @@ private:
     const QString version;
     bool markingEnabled;
 
+    QPushButton* fitAddButton;
+    QPushButton* fitEditButton;
+    QPushButton* fitRemoveButton;
+    QPushButton* fitRegenerateButton;
+    QLabel* fitCapacityLabel;
+    QModelIndex currentFitIndex;
+    UINT32 currentFitOffset;
+    UINT32 currentFitStoredCount;
+    std::vector<INTEL_FIT_ENTRY> currentFitEntries;
+    bool fitManuallyEdited;
+
+    void refreshFitTableFromEntries();
+    bool editFitEntryDialog(INTEL_FIT_ENTRY& entry, bool isHeader, bool isNew);
+
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);
     void dropEvent(QDropEvent* event);
@@ -207,6 +242,7 @@ private:
     void showFitTable();
     void showSecurityInfo();
     void showBuilderMessages();
+    void showOperationsMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);
     

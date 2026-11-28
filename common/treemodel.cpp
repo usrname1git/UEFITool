@@ -597,7 +597,7 @@ UModelIndex TreeModel::addItem(const UINT32 offset, const UINT8 type, const UINT
         return UModelIndex();
     }
     
-    TreeItem *newItem = new TreeItem(offset, type, subtype, name, text, info, header, body, tail, Movable, this->compressed(parent), parentItem);
+    TreeItem *newItem = new TreeItem(offset, type, subtype, name, text, info, header, body, tail, Movable, parentItem->compressed(), parentItem);
     
     if (mode == CREATE_MODE_APPEND) {
         emit layoutAboutToBeChanged();

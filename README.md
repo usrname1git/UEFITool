@@ -105,6 +105,51 @@ Public real-image checks used MSI `E13Q3IMS.112` (IE/IPSE slot present) and
 `E1824IMS.11B` (slot absent), linked in
 [LongSoft/UEFITool#485](https://github.com/LongSoft/UEFITool/pull/485).
 
+## Image editing, reconstruction, UEFIReplace and UEFIPatch (NE fork)
+
+This fork implements native `new_engine` firmware image reconstruction (`FfsBuilder`,
+`FfsOperations`, `ffscompress`), wires the editing actions in the `UEFITool` GUI
+(`Insert into/before/after`, `Replace as is`, `Replace body`, `Remove`, `Rebuild`,
+`Do not rebuild`, and `Save image file`), and ships Qt-free `UEFIReplace` and
+`UEFIPatch` CLI tools built on `new_engine`.
+
+Supported reconstruction coverage:
+- Capsules (`UEFI`, `Toshiba`, `AMI Aptio` signed/unsigned — preserving header/tail and
+  enforcing capsule body size; signed capsules emit a warning that signatures are not
+  re-signed), Intel flash images (Descriptor, BIOS, ME, GbE, PDR, DevExp1/2, IE, etc.),
+  and raw UEFI images.
+- FFSv2 and FFSv3 volumes, including large files (`EFI_FFS_FILE_HEADER2`, Lenovo
+  `EFI_FFS_FILE_HEADER2_LENOVO`), extended sections (`EFI_COMMON_SECTION_HEADER2`),
+  `FFS_ATTRIB_DATA_ALIGNMENT2`, nested volume growth (`growVolume`), uncompressed
+  fixed-file and non-empty pad-file offset preservation, and uncompressed PEI PE32/TE
+  rebasing with VTF PEI Core entry-point patching.
+- Recompression for `EFI 1.1`, `Tiano`, `LZMA`, `Intel legacy LZMA`, `LZMAF86`,
+  `GZip`, `AMD Zlib` (updating `CompressedSize`), and `Brotli` (updating
+  `DecompressedSize`), plus `CRC32` GUID-defined section recalculation and NVRAM store
+  checksums.
+- Intel FIT table editing and automatic microcode regeneration (`FitEditor` + FIT dock
+  toolbar): add, edit, or remove FIT entries with ascending-type sorting, 16-byte
+  alignment validation, slot-capacity bounds checking, automatic FIT header `Size` and
+  8-bit `Checksum` (`C_V`) recalculation, and automatic FIT microcode-entry syncing on
+  save whenever uncompressed Intel microcodes are added, replaced, resized, or removed
+  (plus `-nofit` opt-out on `UEFIReplace` / `UEFIPatch`).
+- Fail-closed checks: root volumes cannot grow past their flash bounds, fixed files in
+  uncompressed volumes fail reconstruction rather than silently shifting, and FIT edits
+  never overflow past available empty FIT slots.
+- Known limits: cryptographic re-signing of OEM Aptio signed capsules and Intel Boot
+  Guard Key/Boot Policy manifests requires the OEM private key and is not performed.
+
+Run the native builder regressions without Qt:
+
+```powershell
+cmake -S tests -B build-descriptor-tests
+cmake --build build-descriptor-tests --config Release --target descriptor_access_tests descriptor_parser_tests parser_regression_tests builder_regression_tests
+ctest --test-dir build-descriptor-tests -C Release --output-on-failure
+```
+
+With Qt 6 (`-DBUILD_TESTING=ON -DBUILD_UI_TESTS=ON`), `ctest` also runs `dock_layout`
+and `editor_ui` (real-window open/edit/save/reopen verification).
+
 ## Parser and dock-layout regressions
 
 The bundled Brotli 1.2.0 decoder includes the upstream security backport
