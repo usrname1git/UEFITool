@@ -33,13 +33,20 @@ static void collectMicrocodesRecursive(const TreeModel* model,
     if (model->action(index) == Actions::Remove)
         return;
 
-    // FIT microcodes must be uncompressed and directly addressable in memory
+    // FIT microcodes must be uncompressed and directly addressable in CPU-mapped BIOS flash
     if (model->compressed(index))
         return;
 
+    if (model->type(index) == Types::Region) {
+        const UINT8 st = model->subtype(index);
+        if (st != Subtypes::BiosRegion && st != Subtypes::MicrocodeRegion && st != Subtypes::Bios2Region)
+            return;
+    }
+
     if (model->type(index) == Types::IntelMicrocode) {
         UINT64 physAddr = (UINT64)model->base(index) + addressDiff;
-        if (physAddr >= 0x100000ULL && physAddr < 0x100000000ULL && (physAddr & 0xFULL) == 0) {
+        // Intel x86 CPU maps top 16 MiB of SPI flash at 0xFF000000..0xFFFFFFFF
+        if (physAddr >= 0xFF000000ULL && physAddr < 0x100000000ULL && (physAddr & 0xFULL) == 0) {
             addresses.push_back(physAddr);
         }
         return;
@@ -72,6 +79,19 @@ static UINT8 detectFitEmptyByte(const TreeModel* model,
     return 0xFF;
 }
 
+static bool isFormattedEmptyFitSlot(const UByteArray& slot)
+{
+    if (slot.size() != (int)sizeof(INTEL_FIT_ENTRY))
+        return false;
+    const INTEL_FIT_ENTRY* e = (const INTEL_FIT_ENTRY*)slot.constData();
+    return e->Type == INTEL_FIT_TYPE_EMPTY
+        && e->Size == 0
+        && e->Reserved == 0
+        && e->ChecksumValid == 0
+        && (e->Version == 0x0100 || e->Version == 0xFFFF)
+        && (e->Address == 0ULL || e->Address == 0xFFFFFFFFFFFFFFFFULL);
+}
+
 USTATUS FitEditor::computeMaxEntries(const TreeModel* model,
                                      const UModelIndex& fitIndex,
                                      UINT32 fitOffset,
@@ -86,18 +106,18 @@ USTATUS FitEditor::computeMaxEntries(const TreeModel* model,
         return U_INVALID_PARAMETER;
 
     UByteArray body = model->body(fitIndex);
-    UINT32 oldByteSize = oldEntryCount * (UINT32)sizeof(INTEL_FIT_ENTRY);
-    if (fitOffset > (UINT32)body.size() || oldByteSize > (UINT32)body.size() - fitOffset)
+    const UINT64 bodySize64 = (UINT64)body.size();
+    const UINT64 oldByteSize64 = (UINT64)oldEntryCount * (UINT64)sizeof(INTEL_FIT_ENTRY);
+    if ((UINT64)fitOffset > bodySize64 || oldByteSize64 > bodySize64 - (UINT64)fitOffset)
         return U_INVALID_FIT;
 
-    UINT32 endOff = fitOffset + oldByteSize;
+    UINT32 endOff = (UINT32)((UINT64)fitOffset + oldByteSize64);
     emptyByte = detectFitEmptyByte(model, fitIndex, body, endOff);
 
     UINT32 extraSlots = 0;
-    while (endOff + sizeof(INTEL_FIT_ENTRY) <= (UINT32)body.size()) {
+    while (endOff <= (UINT32)body.size() && (UINT32)body.size() - endOff >= sizeof(INTEL_FIT_ENTRY)) {
         UByteArray slot = body.mid(endOff, sizeof(INTEL_FIT_ENTRY));
-        const INTEL_FIT_ENTRY* slotEntry = (const INTEL_FIT_ENTRY*)slot.constData();
-        if (isUniformByte(slot, emptyByte) || slotEntry->Type == INTEL_FIT_TYPE_EMPTY) {
+        if (isUniformByte(slot, emptyByte) || isFormattedEmptyFitSlot(slot)) {
             extraSlots++;
             endOff += sizeof(INTEL_FIT_ENTRY);
         }
@@ -246,11 +266,18 @@ USTATUS FitEditor::applyEntriesToModel(TreeModel* model,
     if (!model || !ops || !fitIndex.isValid())
         return U_INVALID_PARAMETER;
 
+    // Resolve live row index in case earlier siblings were inserted/replaced
+    UModelIndex liveFitIndex = model->updatedIndex(&fitIndex);
+    if (!liveFitIndex.isValid() || model->action(liveFitIndex) == Actions::Remove) {
+        messages.push_back(std::make_pair(UString("fitEditor: FIT container node is no longer active in tree"), fitIndex));
+        return U_INVALID_FIT;
+    }
+
     UINT32 maxEntries = 0;
     UINT8 emptyByte = 0xFF;
-    USTATUS res = computeMaxEntries(model, fitIndex, fitOffset, oldEntryCount, maxEntries, emptyByte);
+    USTATUS res = computeMaxEntries(model, liveFitIndex, fitOffset, oldEntryCount, maxEntries, emptyByte);
     if (res) {
-        messages.push_back(std::make_pair(UString("fitEditor: failed to determine FIT capacity"), fitIndex));
+        messages.push_back(std::make_pair(UString("fitEditor: failed to determine FIT capacity"), liveFitIndex));
         return res;
     }
 
@@ -258,7 +285,7 @@ USTATUS FitEditor::applyEntriesToModel(TreeModel* model,
         messages.push_back(std::make_pair(
             usprintf("fitEditor: FIT table requires %u entries (%Xh bytes), but only %u slot(s) are available without moving _FIT_",
                      (UINT32)newEntries.size(), (UINT32)(newEntries.size() * sizeof(INTEL_FIT_ENTRY)), maxEntries),
-            fitIndex));
+            liveFitIndex));
         return U_INVALID_FIT;
     }
 
@@ -266,11 +293,11 @@ USTATUS FitEditor::applyEntriesToModel(TreeModel* model,
     UString errMsg;
     res = serializeFitTable(newEntries, serialized, errMsg);
     if (res) {
-        messages.push_back(std::make_pair(UString("fitEditor: ") + errMsg, fitIndex));
+        messages.push_back(std::make_pair(UString("fitEditor: ") + errMsg, liveFitIndex));
         return res;
     }
 
-    UByteArray newBody = model->body(fitIndex);
+    UByteArray newBody = model->body(liveFitIndex);
     const UINT32 oldByteSize = oldEntryCount * (UINT32)sizeof(INTEL_FIT_ENTRY);
     const UINT32 newByteSize = (UINT32)serialized.size();
 
@@ -280,18 +307,19 @@ USTATUS FitEditor::applyEntriesToModel(TreeModel* model,
         std::memset(newBody.data() + fitOffset + newByteSize, emptyByte, oldByteSize - newByteSize);
     }
 
-    const UINT8 fitNodeType = model->type(fitIndex);
+    const UINT8 fitNodeType = model->type(liveFitIndex);
     const UINT8 replaceMode = (fitNodeType == Types::Padding) ? REPLACE_MODE_AS_IS : REPLACE_MODE_BODY;
-    res = ops->replace(fitIndex, newBody, replaceMode);
+    res = ops->replace(liveFitIndex, newBody, replaceMode);
     if (res) {
-        messages.push_back(std::make_pair(UString("fitEditor: failed to apply FIT update: ") + errorCodeToUString(res), fitIndex));
+        messages.push_back(std::make_pair(UString("fitEditor: failed to apply FIT update: ") + errorCodeToUString(res), liveFitIndex));
         return res;
     }
 
-    // Locate the newly created replacement node directly after fitIndex
-    UModelIndex parent = fitIndex.parent();
-    if (parent.isValid() && fitIndex.row() + 1 < model->rowCount(parent)) {
-        updatedFitIndex = parent.model()->index(fitIndex.row() + 1, 0, parent);
+    // Re-query live row of liveFitIndex and pick the newly created replacement immediately after it
+    UModelIndex refreshedOld = model->updatedIndex(&liveFitIndex);
+    UModelIndex parent = refreshedOld.parent();
+    if (refreshedOld.isValid() && parent.isValid() && refreshedOld.row() + 1 < model->rowCount(parent)) {
+        updatedFitIndex = parent.model()->index(refreshedOld.row() + 1, 0, parent);
         model->setFixed(updatedFitIndex, true);
     }
 

@@ -63,7 +63,7 @@ private:
     USTATUS erase(const UModelIndex & index, UByteArray & erased);
     USTATUS growVolume(UByteArray & header, const UINT32 size, UINT32 & newSize);
     USTATUS getBase(const UByteArray & file, const UModelIndex & sectionIndex, UINT32 & base);
-    USTATUS getEntryPoint(const UByteArray & file, UINT32 & entryPoint);
+    USTATUS getEntryPoint(const UByteArray & file, const UModelIndex & sectionIndex, UINT32 & entryPoint);
     USTATUS rebase(UByteArray & executable, const UINT32 base, const UModelIndex & index);
 };
 

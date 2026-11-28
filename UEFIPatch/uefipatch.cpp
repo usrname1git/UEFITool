@@ -203,7 +203,7 @@ USTATUS UEFIPatch::patchFile(const UModelIndex & index, const EFI_GUID & fileGui
         return U_INVALID_PARAMETER;
 
     bool patched = false;
-    if (model->action(index) != Actions::Remove && model->action(index) != Actions::Replace) {
+    if (model->action(index) != Actions::Remove) {
         if (model->type(index) == Types::Section && model->subtype(index) == sectionType) {
             UModelIndex fileIndex = model->findParentOfType(index, Types::File);
             if (fileIndex.isValid()) {
@@ -220,9 +220,18 @@ USTATUS UEFIPatch::patchFile(const UModelIndex & index, const EFI_GUID & fileGui
         }
     }
 
+    // Snapshot existing children so a replacement node created during this call isn't patched twice in the same line
+    std::vector<UModelIndex> children;
+    children.reserve((size_t)model->rowCount(index));
     for (int i = 0; i < model->rowCount(index); i++) {
         UModelIndex child = index.model()->index(i, 0, index);
-        if (model->action(child) == Actions::Remove || model->action(child) == Actions::Replace)
+        if (model->action(child) != Actions::Remove)
+            children.push_back(child);
+    }
+
+    for (size_t i = 0; i < children.size(); i++) {
+        UModelIndex child = model->updatedIndex(&children[i]);
+        if (!child.isValid() || model->action(child) == Actions::Remove)
             continue;
         USTATUS res = patchFile(child, fileGuid, sectionType, patches);
         if (res == U_SUCCESS) {

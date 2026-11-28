@@ -243,17 +243,21 @@ int main(int argc, char** argv)
         f.write(vol);
         f.close();
 
-        window.openImageFile(fitIn);
+        // Open FIT image on a brand-new UEFITool window to verify toolbar is enabled on first open
+        UEFITool freshWindow;
+        freshWindow.show();
+        app.processEvents();
+        freshWindow.openImageFile(fitIn);
         app.processEvents();
 
-        auto* fitAddBtn = window.findChild<QPushButton*>("fitAddButton");
-        auto* fitRegenBtn = window.findChild<QPushButton*>("fitRegenerateButton");
-        auto* fitCapLbl = window.findChild<QLabel*>("fitCapacityLabel");
-        expect(fitAddBtn && fitAddBtn->isEnabled(), "FIT Add button enabled when FIT table present");
-        expect(fitRegenBtn && fitRegenBtn->isEnabled(), "FIT Regenerate button enabled");
-        expect(fitCapLbl && fitCapLbl->text().contains("2 / 8"), "FIT capacity label reports 2 / 8 slots");
+        auto* fitAddBtn = freshWindow.findChild<QPushButton*>("fitAddButton");
+        auto* fitRegenBtn = freshWindow.findChild<QPushButton*>("fitRegenerateButton");
+        auto* fitCapLbl = freshWindow.findChild<QLabel*>("fitCapacityLabel");
+        expect(fitAddBtn && fitAddBtn->isEnabled(), "FIT Add button enabled on first open");
+        expect(fitRegenBtn && fitRegenBtn->isEnabled(), "FIT Regenerate button enabled on first open");
+        expect(fitCapLbl && fitCapLbl->text().contains("2 / 8"), "FIT capacity label reports 2 / 8 slots on first open");
 
-        auto entries = window.fitEntries();
+        auto entries = freshWindow.fitEntries();
         INTEL_FIT_ENTRY bp = {};
         bp.Address = 0x00000000FFFFE000ULL;
         bp.Size = 0x20;
@@ -261,13 +265,13 @@ int main(int argc, char** argv)
         bp.Type = INTEL_FIT_TYPE_BIOS_POLICY;
         entries.push_back(bp);
 
-        expect(window.applyFitEntries(entries) == U_SUCCESS, "applyFitEntries succeeds in GUI");
-        expect(window.fitEntries().size() == 3, "GUI FIT entries updated to 3");
-        expect(window.saveImageFile(fitOut, false) == U_SUCCESS, "saveImageFile persists FIT edit");
+        expect(freshWindow.applyFitEntries(entries) == U_SUCCESS, "applyFitEntries succeeds in GUI");
+        expect(freshWindow.fitEntries().size() == 3, "GUI FIT entries updated to 3");
+        expect(freshWindow.saveImageFile(fitOut, false) == U_SUCCESS, "saveImageFile persists FIT edit");
 
-        window.openImageFile(fitOut);
+        freshWindow.openImageFile(fitOut);
         app.processEvents();
-        auto reloaded = window.fitEntries();
+        auto reloaded = freshWindow.fitEntries();
         expect(reloaded.size() == 3 && reloaded[1].Type == INTEL_FIT_TYPE_BIOS_POLICY && reloaded[2].Type == INTEL_FIT_TYPE_TXT_POLICY,
                "reloaded FIT table contains sorted BIOS Policy + TXT Policy entries");
     }

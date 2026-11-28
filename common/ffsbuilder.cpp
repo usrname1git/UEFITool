@@ -73,6 +73,38 @@ static bool isVolumeInsideCompressedAncestor(const TreeModel* model, const UMode
     return false;
 }
 
+static bool subtreeContainsMicrocode(const TreeModel* model, const UModelIndex& index)
+{
+    if (!index.isValid())
+        return false;
+    if (model->type(index) == Types::IntelMicrocode)
+        return true;
+    for (int i = 0; i < model->rowCount(index); i++) {
+        if (subtreeContainsMicrocode(model, index.model()->index(i, 0, index)))
+            return true;
+    }
+    return false;
+}
+
+static bool hasMicrocodeTreeChanges(const TreeModel* model, const UModelIndex& index)
+{
+    if (!index.isValid())
+        return false;
+    const UINT8 act = model->action(index);
+    const UINT8 type = model->type(index);
+    if (type == Types::IntelMicrocode && act != Actions::NoAction && act != Actions::DoNotRebuild)
+        return true;
+    if ((act == Actions::Replace || act == Actions::Remove || act == Actions::Insert || act == Actions::Erase)
+        && type != Types::Capsule && type != Types::Image
+        && subtreeContainsMicrocode(model, index))
+        return true;
+    for (int i = 0; i < model->rowCount(index); i++) {
+        if (hasMicrocodeTreeChanges(model, index.model()->index(i, 0, index)))
+            return true;
+    }
+    return false;
+}
+
 static bool isNvramStoreType(const UINT8 type)
 {
     switch (type) {
@@ -197,7 +229,8 @@ USTATUS FfsBuilder::build(const UModelIndex & root, UByteArray & image)
 #ifdef U_ENABLE_FIT_PARSING_SUPPORT
     if (isTopLevel && autoSyncFitMicrocodes
         && rootAction != Actions::NoAction && rootAction != Actions::DoNotRebuild
-        && (model->type(root) == Types::Capsule || model->type(root) == Types::Image)) {
+        && (model->type(root) == Types::Capsule || model->type(root) == Types::Image)
+        && hasMicrocodeTreeChanges(model, root)) {
         bool fitChanged = false;
         std::vector<std::pair<UString, UModelIndex> > fitMsgs;
         USTATUS fitRes = FitEditor::syncMicrocodeEntriesInImage(image, false, fitChanged, fitMsgs);
@@ -427,7 +460,13 @@ USTATUS FfsBuilder::buildPadding(const UModelIndex & index, UByteArray & padding
         return U_INVALID_PARAMETER;
 
     const UINT8 action = model->action(index);
-    if (action == Actions::NoAction || action == Actions::DoNotRebuild || action == Actions::Replace || action == Actions::Insert || action == Actions::Rebuild) {
+    if (action == Actions::NoAction || action == Actions::DoNotRebuild || action == Actions::Insert) {
+        padding = model->full(index);
+        return U_SUCCESS;
+    }
+    if (action == Actions::Rebuild || action == Actions::Replace) {
+        if (model->rowCount(index) > 0)
+            return buildRawArea(index, padding, true, false);
         padding = model->full(index);
         return U_SUCCESS;
     }
@@ -624,10 +663,23 @@ USTATUS FfsBuilder::buildNvramStore(const UModelIndex & index, UByteArray & stor
     const UINT8 type = model->type(index);
 
     if (action == Actions::Replace || action == Actions::Rebuild) {
+        UINT8 emptyByte = 0xFF;
+        UModelIndex parentVol = model->findParentOfType(index, Types::Volume);
+        if (parentVol.isValid() && !model->hasEmptyParsingData(parentVol)
+            && (size_t)model->parsingData(parentVol).size() >= sizeof(VOLUME_PARSING_DATA)) {
+            const VOLUME_PARSING_DATA* vp = (const VOLUME_PARSING_DATA*)model->parsingData(parentVol).constData();
+            emptyByte = vp->emptyByte;
+        }
+
         if (type == Types::FdcStore && model->rowCount(index) > 0) {
-            if ((UINT32)header.size() >= sizeof(EFI_FIRMWARE_VOLUME_HEADER)) {
-                EFI_FIRMWARE_VOLUME_HEADER* vh = (EFI_FIRMWARE_VOLUME_HEADER*)header.data();
-                if (vh->Signature == EFI_FV_SIGNATURE && vh->HeaderLength <= (UINT32)header.size()) {
+            if ((UINT32)header.size() >= sizeof(INSYDE_FDC_STORE_HEADER)) {
+                INSYDE_FDC_STORE_HEADER* fdcHdr = (INSYDE_FDC_STORE_HEADER*)header.data();
+                EFI_FIRMWARE_VOLUME_HEADER* vh = &fdcHdr->VolumeHeader;
+                const UINT32 vhOffset = (UINT32)((UINT8*)vh - (UINT8*)fdcHdr);
+                if (vh->Signature == EFI_FV_SIGNATURE
+                    && vh->HeaderLength >= sizeof(EFI_FIRMWARE_VOLUME_HEADER)
+                    && vhOffset <= (UINT32)header.size()
+                    && vh->HeaderLength <= (UINT32)header.size() - vhOffset) {
                     vh->Checksum = 0;
                     vh->Checksum = calculateChecksum16((const UINT16*)vh, vh->HeaderLength);
                 }
@@ -658,6 +710,12 @@ USTATUS FfsBuilder::buildNvramStore(const UModelIndex & index, UByteArray & stor
                     appleHdr->DataCrc32 = (UINT32)crc32(0, (const UINT8*)currentBody.constData(), (uInt)currentBody.size());
                 }
                 body += currentHeader + currentBody + model->tail(currentIndex);
+                // VSS2 variable entries are 4-byte aligned inside the store
+                if (type == Types::Vss2Store && model->type(currentIndex) == Types::VssEntry) {
+                    UINT32 align4 = (UINT32)body.size() % 4;
+                    if (align4)
+                        body += UByteArray(4 - align4, (char)emptyByte);
+                }
             }
         }
         else if (type == Types::SysFStore && body.size() >= (int)sizeof(UINT32)) {
@@ -676,8 +734,8 @@ USTATUS FfsBuilder::buildNvramStore(const UModelIndex & index, UByteArray & stor
         else if (type == Types::FtwStore && header.size() >= (int)sizeof(EFI_FAULT_TOLERANT_WORKING_BLOCK_HEADER32)) {
             UByteArray hdrCopy = header;
             EFI_FAULT_TOLERANT_WORKING_BLOCK_HEADER32* ftwHdr = (EFI_FAULT_TOLERANT_WORKING_BLOCK_HEADER32*)hdrCopy.data();
-            ftwHdr->Crc = 0xFFFFFFFF;
-            ftwHdr->State = 0xFF;
+            ftwHdr->Crc = emptyByte ? 0xFFFFFFFFU : 0x00000000U;
+            ftwHdr->State = emptyByte ? 0xFF : 0x00;
             UINT32 crc = (UINT32)crc32(0, (const UINT8*)hdrCopy.constData(), (uInt)hdrCopy.size());
             EFI_FAULT_TOLERANT_WORKING_BLOCK_HEADER32* realHdr = (EFI_FAULT_TOLERANT_WORKING_BLOCK_HEADER32*)header.data();
             realHdr->Crc = crc;
@@ -712,6 +770,27 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
     if (action != Actions::Replace && action != Actions::Rebuild) {
         msg(UString("buildVolume: unexpected action ") + actionTypeToUString(action), index);
         return U_NOT_IMPLEMENTED;
+    }
+
+    if (model->subtype(index) == Subtypes::AppleMicrocodeVolume) {
+        if (model->rowCount(index) > 0) {
+            UByteArray rebuiltBody;
+            USTATUS res = buildRawArea(index, rebuiltBody, false, true);
+            if (res)
+                return res;
+            UByteArray hdr = model->header(index);
+            if ((UINT32)hdr.size() >= sizeof(EFI_FIRMWARE_VOLUME_HEADER)) {
+                EFI_FIRMWARE_VOLUME_HEADER* vh = (EFI_FIRMWARE_VOLUME_HEADER*)hdr.data();
+                if (vh->Signature == EFI_FV_SIGNATURE && vh->HeaderLength >= sizeof(EFI_FIRMWARE_VOLUME_HEADER) && vh->HeaderLength <= (UINT32)hdr.size()) {
+                    vh->Checksum = 0;
+                    vh->Checksum = calculateChecksum16((const UINT16*)vh, vh->HeaderLength);
+                }
+            }
+            volume = hdr + rebuiltBody + model->tail(index);
+            return U_SUCCESS;
+        }
+        volume = model->full(index);
+        return U_SUCCESS;
     }
 
     if (model->subtype(index) != Subtypes::Ffs2Volume && model->subtype(index) != Subtypes::Ffs3Volume) {
@@ -798,7 +877,7 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
                         if (model->type(sec) == Types::Section
                             && (model->subtype(sec) == EFI_SECTION_PE32 || model->subtype(sec) == EFI_SECTION_TE)) {
                             UINT32 ep = 0;
-                            if (getEntryPoint(model->body(sec), ep) == U_SUCCESS) {
+                            if (getEntryPoint(model->body(sec), sec, ep) == U_SUCCESS) {
                                 oldPeiCoreEntryPoint = ep;
                                 break;
                             }
@@ -983,7 +1062,12 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
                 if (i + 1 < model->rowCount(index)) {
                     UModelIndex nextChild = index.model()->index(i + 1, 0, index);
                     if (model->action(nextChild) != Actions::Remove) {
-                        nonUefiData = model->full(nextChild);
+                        USTATUS res = build(nextChild, nonUefiData);
+                        if (res) {
+                            oldPeiCoreEntryPoint = savedOldPei;
+                            newPeiCoreEntryPoint = savedNewPei;
+                            return res;
+                        }
                         if (model->offset(nextChild) >= (UINT32)header.size())
                             nonUefiDataOffset = model->offset(nextChild) - (UINT32)header.size();
                         else if ((UINT32)origBody.size() >= (UINT32)nonUefiData.size())
@@ -993,7 +1077,12 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
                 }
             }
             else if (childType == Types::Padding) {
-                nonUefiData = model->full(child);
+                USTATUS res = build(child, nonUefiData);
+                if (res) {
+                    oldPeiCoreEntryPoint = savedOldPei;
+                    newPeiCoreEntryPoint = savedNewPei;
+                    return res;
+                }
                 if (model->offset(child) >= (UINT32)header.size())
                     nonUefiDataOffset = model->offset(child) - (UINT32)header.size();
                 else if ((UINT32)origBody.size() >= (UINT32)nonUefiData.size())
@@ -1073,13 +1162,28 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
             }
 
             if (oldPeiCoreEntryPoint != 0 && newPeiCoreEntryPoint != 0 && oldPeiCoreEntryPoint != newPeiCoreEntryPoint) {
-                UByteArray oldBytes((const char*)&oldPeiCoreEntryPoint, sizeof(oldPeiCoreEntryPoint));
-                int pos = vtf.lastIndexOf(oldBytes);
-                if (pos == -1) {
-                    msg(UString("buildVolume: PEI Core entry point changed but could not be located in VTF"), vtfIndex);
-                }
-                else {
-                    std::memcpy(vtf.data() + pos, &newPeiCoreEntryPoint, sizeof(newPeiCoreEntryPoint));
+                EFI_FFS_FILE_HEADER* vtfHdr = (EFI_FFS_FILE_HEADER*)vtf.data();
+                UINT32 vtfHdrSize = computeFileHeaderSize(vtfHdr->Attributes, ffsVersion, revision);
+                UINT32 vtfTailSize = (revision == 1 && (vtfHdr->Attributes & FFS_ATTRIB_TAIL_PRESENT)) ? (UINT32)sizeof(UINT16) : 0;
+                if ((UINT32)vtf.size() > vtfHdrSize + vtfTailSize) {
+                    UByteArray vtfBodyView = vtf.mid(vtfHdrSize, (int)((UINT32)vtf.size() - vtfHdrSize - vtfTailSize));
+                    UByteArray oldBytes((const char*)&oldPeiCoreEntryPoint, sizeof(oldPeiCoreEntryPoint));
+                    int bodyPos = vtfBodyView.lastIndexOf(oldBytes);
+                    if (bodyPos == -1) {
+                        msg(UString("buildVolume: PEI Core entry point changed but could not be located in VTF"), vtfIndex);
+                    }
+                    else {
+                        std::memcpy(vtf.data() + vtfHdrSize + bodyPos, &newPeiCoreEntryPoint, sizeof(newPeiCoreEntryPoint));
+                        // Recalculate VTF data checksum and revision-1 tail if present
+                        if (vtfHdr->Attributes & FFS_ATTRIB_CHECKSUM) {
+                            UINT32 bodyLen = (UINT32)vtf.size() - vtfHdrSize - vtfTailSize;
+                            vtfHdr->IntegrityCheck.Checksum.File = calculateChecksum8((const UINT8*)vtf.constData() + vtfHdrSize, bodyLen);
+                            if (vtfTailSize) {
+                                vtf.data()[vtf.size() - 2] = (char)(UINT8)(~vtfHdr->IntegrityCheck.Checksum.Header);
+                                vtf.data()[vtf.size() - 1] = (char)(UINT8)(~vtfHdr->IntegrityCheck.Checksum.File);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1237,8 +1341,10 @@ USTATUS FfsBuilder::buildFile(const UModelIndex & index, const UINT8 ffsVersion,
             const UINT8 subtype = model->subtype(index);
 
             if (subtype == EFI_FV_FILETYPE_PAD) {
-                // Non-empty pad file: preserve body intact
-                reconstructed = model->body(index);
+                // Non-empty pad file: rebuild from children so edits inside it (e.g. FIT in pad file) take effect
+                USTATUS res = buildRawArea(index, reconstructed, false, false);
+                if (res)
+                    return res;
             }
             else if ((subtype == EFI_FV_FILETYPE_RAW || subtype == EFI_FV_FILETYPE_ALL)
                      && model->type(index.model()->index(0, 0, index)) != Types::Section) {
@@ -1623,7 +1729,7 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, const UINT8 ffsVersi
                     }
                     if (fileType == EFI_FV_FILETYPE_PEI_CORE) {
                         UINT32 ep = 0;
-                        if (getEntryPoint(reconstructed, ep) == U_SUCCESS)
+                        if (getEntryPoint(reconstructed, index, ep) == U_SUCCESS)
                             newPeiCoreEntryPoint = ep;
                     }
                 }
@@ -1676,28 +1782,30 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, const UINT8 ffsVersi
 
 USTATUS FfsBuilder::getBase(const UByteArray & file, const UModelIndex & sectionIndex, UINT32 & base)
 {
-    if ((UINT32)file.size() < sizeof(EFI_IMAGE_DOS_HEADER))
+    const UINT32 fileSize = (UINT32)file.size();
+    if (fileSize < sizeof(EFI_IMAGE_DOS_HEADER))
         return U_INVALID_FILE;
 
     const EFI_IMAGE_DOS_HEADER* dosHeader = (const EFI_IMAGE_DOS_HEADER*)file.constData();
     if (dosHeader->e_magic == EFI_IMAGE_DOS_SIGNATURE) {
         UINT32 offset = dosHeader->e_lfanew;
-        if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16))
+        const UINT32 pePrefix = (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16));
+        if (offset > fileSize || fileSize - offset < pePrefix)
             return U_UNKNOWN_IMAGE_TYPE;
         const EFI_IMAGE_PE_HEADER* peHeader = (const EFI_IMAGE_PE_HEADER*)(file.constData() + offset);
         if (peHeader->Signature != EFI_IMAGE_PE_SIGNATURE)
             return U_UNKNOWN_IMAGE_TYPE;
-        offset += sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER);
+        offset += (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER));
         UINT16 magic = readUnaligned((const UINT16*)(file.constData() + offset));
         if (magic == EFI_IMAGE_PE_OPTIONAL_HDR32_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             const EFI_IMAGE_OPTIONAL_HEADER32* opt = (const EFI_IMAGE_OPTIONAL_HEADER32*)(file.constData() + offset);
             base = opt->ImageBase;
             return U_SUCCESS;
         }
         if (magic == EFI_IMAGE_PE_OPTIONAL_HDR64_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             const EFI_IMAGE_OPTIONAL_HEADER64* opt = (const EFI_IMAGE_OPTIONAL_HEADER64*)(file.constData() + offset);
             base = (UINT32)opt->ImageBase;
@@ -1706,10 +1814,12 @@ USTATUS FfsBuilder::getBase(const UByteArray & file, const UModelIndex & section
         return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
     }
     if (dosHeader->e_magic == EFI_IMAGE_TE_SIGNATURE) {
-        if ((UINT32)file.size() < sizeof(EFI_IMAGE_TE_HEADER))
+        if (fileSize < sizeof(EFI_IMAGE_TE_HEADER))
             return U_INVALID_FILE;
         const EFI_IMAGE_TE_HEADER* teHeader = (const EFI_IMAGE_TE_HEADER*)file.constData();
-        UINT32 teFixup = teHeader->StrippedSize - sizeof(EFI_IMAGE_TE_HEADER);
+        if (teHeader->StrippedSize < sizeof(EFI_IMAGE_TE_HEADER))
+            return U_INVALID_FILE;
+        UINT32 teFixup = teHeader->StrippedSize - (UINT32)sizeof(EFI_IMAGE_TE_HEADER);
         if (sectionIndex.isValid() && !model->hasEmptyParsingData(sectionIndex)
             && (size_t)model->parsingData(sectionIndex).size() >= sizeof(TE_IMAGE_SECTION_PARSING_DATA)) {
             const TE_IMAGE_SECTION_PARSING_DATA* pdata = (const TE_IMAGE_SECTION_PARSING_DATA*)model->parsingData(sectionIndex).constData();
@@ -1718,7 +1828,7 @@ USTATUS FfsBuilder::getBase(const UByteArray & file, const UModelIndex & section
                 return U_SUCCESS;
             }
             if (pdata->imageBaseType == EFI_IMAGE_TE_BASE_ORIGINAL) {
-                base = pdata->originalImageBase + teFixup;
+                base = pdata->originalImageBase;
                 return U_SUCCESS;
             }
         }
@@ -1729,30 +1839,32 @@ USTATUS FfsBuilder::getBase(const UByteArray & file, const UModelIndex & section
     return U_UNKNOWN_IMAGE_TYPE;
 }
 
-USTATUS FfsBuilder::getEntryPoint(const UByteArray & file, UINT32 & entryPoint)
+USTATUS FfsBuilder::getEntryPoint(const UByteArray & file, const UModelIndex & sectionIndex, UINT32 & entryPoint)
 {
-    if ((UINT32)file.size() < sizeof(EFI_IMAGE_DOS_HEADER))
+    const UINT32 fileSize = (UINT32)file.size();
+    if (fileSize < sizeof(EFI_IMAGE_DOS_HEADER))
         return U_INVALID_FILE;
 
     const EFI_IMAGE_DOS_HEADER* dosHeader = (const EFI_IMAGE_DOS_HEADER*)file.constData();
     if (dosHeader->e_magic == EFI_IMAGE_DOS_SIGNATURE) {
         UINT32 offset = dosHeader->e_lfanew;
-        if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16))
+        const UINT32 pePrefix = (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16));
+        if (offset > fileSize || fileSize - offset < pePrefix)
             return U_UNKNOWN_IMAGE_TYPE;
         const EFI_IMAGE_PE_HEADER* peHeader = (const EFI_IMAGE_PE_HEADER*)(file.constData() + offset);
         if (peHeader->Signature != EFI_IMAGE_PE_SIGNATURE)
             return U_UNKNOWN_IMAGE_TYPE;
-        offset += sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER);
+        offset += (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER));
         UINT16 magic = readUnaligned((const UINT16*)(file.constData() + offset));
         if (magic == EFI_IMAGE_PE_OPTIONAL_HDR32_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             const EFI_IMAGE_OPTIONAL_HEADER32* opt = (const EFI_IMAGE_OPTIONAL_HEADER32*)(file.constData() + offset);
             entryPoint = opt->ImageBase + opt->AddressOfEntryPoint;
             return U_SUCCESS;
         }
         if (magic == EFI_IMAGE_PE_OPTIONAL_HDR64_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             const EFI_IMAGE_OPTIONAL_HEADER64* opt = (const EFI_IMAGE_OPTIONAL_HEADER64*)(file.constData() + offset);
             entryPoint = (UINT32)(opt->ImageBase + opt->AddressOfEntryPoint);
@@ -1761,11 +1873,23 @@ USTATUS FfsBuilder::getEntryPoint(const UByteArray & file, UINT32 & entryPoint)
         return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
     }
     if (dosHeader->e_magic == EFI_IMAGE_TE_SIGNATURE) {
-        if ((UINT32)file.size() < sizeof(EFI_IMAGE_TE_HEADER))
+        if (fileSize < sizeof(EFI_IMAGE_TE_HEADER))
             return U_INVALID_FILE;
         const EFI_IMAGE_TE_HEADER* teHeader = (const EFI_IMAGE_TE_HEADER*)file.constData();
-        UINT32 teFixup = teHeader->StrippedSize - sizeof(EFI_IMAGE_TE_HEADER);
-        entryPoint = (UINT32)teHeader->ImageBase + teHeader->AddressOfEntryPoint - teFixup;
+        if (teHeader->StrippedSize < sizeof(EFI_IMAGE_TE_HEADER))
+            return U_INVALID_FILE;
+        UINT32 teFixup = teHeader->StrippedSize - (UINT32)sizeof(EFI_IMAGE_TE_HEADER);
+        bool isOriginalBase = false;
+        if (sectionIndex.isValid() && !model->hasEmptyParsingData(sectionIndex)
+            && (size_t)model->parsingData(sectionIndex).size() >= sizeof(TE_IMAGE_SECTION_PARSING_DATA)) {
+            const TE_IMAGE_SECTION_PARSING_DATA* pdata = (const TE_IMAGE_SECTION_PARSING_DATA*)model->parsingData(sectionIndex).constData();
+            isOriginalBase = (pdata->imageBaseType == EFI_IMAGE_TE_BASE_ORIGINAL);
+        }
+        // In EDK2 adjusted TE images, ImageBase == flashBase - teFixup, so physical EP == ImageBase + AddressOfEntryPoint.
+        // In non-adjusted (original) TE images, ImageBase == flashBase, so physical EP == ImageBase + AddressOfEntryPoint - teFixup.
+        entryPoint = isOriginalBase
+            ? ((UINT32)teHeader->ImageBase + teHeader->AddressOfEntryPoint - teFixup)
+            : ((UINT32)teHeader->ImageBase + teHeader->AddressOfEntryPoint);
         return U_SUCCESS;
     }
 
@@ -1774,7 +1898,8 @@ USTATUS FfsBuilder::getEntryPoint(const UByteArray & file, UINT32 & entryPoint)
 
 USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UModelIndex & index)
 {
-    if ((UINT32)executable.size() < sizeof(EFI_IMAGE_DOS_HEADER))
+    const UINT32 fileSize = (UINT32)executable.size();
+    if (fileSize < sizeof(EFI_IMAGE_DOS_HEADER))
         return U_INVALID_FILE;
 
     UByteArray file = executable;
@@ -1786,15 +1911,16 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
     EFI_IMAGE_DOS_HEADER* dosHeader = (EFI_IMAGE_DOS_HEADER*)file.data();
     if (dosHeader->e_magic == EFI_IMAGE_DOS_SIGNATURE) {
         UINT32 offset = dosHeader->e_lfanew;
-        if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16))
+        const UINT32 pePrefix = (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER) + sizeof(UINT16));
+        if (offset > fileSize || fileSize - offset < pePrefix)
             return U_UNKNOWN_IMAGE_TYPE;
         EFI_IMAGE_PE_HEADER* peHeader = (EFI_IMAGE_PE_HEADER*)(file.data() + offset);
         if (peHeader->Signature != EFI_IMAGE_PE_SIGNATURE)
             return U_UNKNOWN_IMAGE_TYPE;
-        offset += sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER);
+        offset += (UINT32)(sizeof(EFI_IMAGE_PE_HEADER) + sizeof(EFI_IMAGE_FILE_HEADER));
         UINT16 magic = readUnaligned((const UINT16*)(file.constData() + offset));
         if (magic == EFI_IMAGE_PE_OPTIONAL_HDR32_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER32))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             EFI_IMAGE_OPTIONAL_HEADER32* opt = (EFI_IMAGE_OPTIONAL_HEADER32*)(file.data() + offset);
             delta = (UINT64)base - (UINT64)opt->ImageBase;
@@ -1805,7 +1931,7 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
             opt->ImageBase = base;
         }
         else if (magic == EFI_IMAGE_PE_OPTIONAL_HDR64_MAGIC) {
-            if ((UINT32)file.size() < offset + sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
+            if (fileSize - offset < sizeof(EFI_IMAGE_OPTIONAL_HEADER64))
                 return U_UNKNOWN_PE_OPTIONAL_HEADER_TYPE;
             EFI_IMAGE_OPTIONAL_HEADER64* opt = (EFI_IMAGE_OPTIONAL_HEADER64*)(file.data() + offset);
             delta = (UINT64)base - opt->ImageBase;
@@ -1820,23 +1946,27 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
         }
     }
     else if (dosHeader->e_magic == EFI_IMAGE_TE_SIGNATURE) {
-        if ((UINT32)file.size() < sizeof(EFI_IMAGE_TE_HEADER))
+        if (fileSize < sizeof(EFI_IMAGE_TE_HEADER))
             return U_INVALID_FILE;
         EFI_IMAGE_TE_HEADER* teHeader = (EFI_IMAGE_TE_HEADER*)file.data();
-        teFixup = teHeader->StrippedSize - sizeof(EFI_IMAGE_TE_HEADER);
+        if (teHeader->StrippedSize < sizeof(EFI_IMAGE_TE_HEADER))
+            return U_INVALID_FILE;
+        teFixup = teHeader->StrippedSize - (UINT32)sizeof(EFI_IMAGE_TE_HEADER);
 
-        // Determine target TE ImageBase using NE's parsed TE base classification if available
+        // Per FfsParser::checkTeImageBase:
+        // - EFI_IMAGE_TE_BASE_ADJUSTED (standard EDK2): teHeader->ImageBase == flashBase - teFixup
+        // - EFI_IMAGE_TE_BASE_ORIGINAL: teHeader->ImageBase == flashBase
         UINT32 targetImageBase = base - teFixup;
         bool knownBaseType = false;
         if (index.isValid() && !model->hasEmptyParsingData(index)
             && (size_t)model->parsingData(index).size() >= sizeof(TE_IMAGE_SECTION_PARSING_DATA)) {
             const TE_IMAGE_SECTION_PARSING_DATA* pdata = (const TE_IMAGE_SECTION_PARSING_DATA*)model->parsingData(index).constData();
             if (pdata->imageBaseType == EFI_IMAGE_TE_BASE_ADJUSTED) {
-                targetImageBase = base;
+                targetImageBase = base - teFixup;
                 knownBaseType = true;
             }
             else if (pdata->imageBaseType == EFI_IMAGE_TE_BASE_ORIGINAL) {
-                targetImageBase = base - teFixup;
+                targetImageBase = base;
                 knownBaseType = true;
             }
         }
@@ -1859,18 +1989,18 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
         return U_SUCCESS;
     }
 
-    if (relocOffset < teFixup || (UINT64)(relocOffset - teFixup) + (UINT64)relocSize > (UINT64)file.size())
+    if (relocOffset < teFixup || (UINT64)(relocOffset - teFixup) + (UINT64)relocSize > (UINT64)fileSize)
         return U_BAD_RELOCATION_ENTRY;
 
     UINT32 blockOff = relocOffset - teFixup;
     const UINT32 blockEnd = blockOff + relocSize;
 
-    while (blockOff + sizeof(EFI_IMAGE_BASE_RELOCATION) <= blockEnd) {
+    while (blockOff <= blockEnd && blockEnd - blockOff >= sizeof(EFI_IMAGE_BASE_RELOCATION)) {
         EFI_IMAGE_BASE_RELOCATION block = readUnaligned((const EFI_IMAGE_BASE_RELOCATION*)(file.constData() + blockOff));
-        if (block.SizeOfBlock < sizeof(EFI_IMAGE_BASE_RELOCATION) || blockOff + block.SizeOfBlock > blockEnd)
+        if (block.SizeOfBlock < sizeof(EFI_IMAGE_BASE_RELOCATION) || block.SizeOfBlock > blockEnd - blockOff)
             return U_BAD_RELOCATION_ENTRY;
 
-        const UINT32 entryCount = (block.SizeOfBlock - sizeof(EFI_IMAGE_BASE_RELOCATION)) / sizeof(UINT16);
+        const UINT32 entryCount = (block.SizeOfBlock - (UINT32)sizeof(EFI_IMAGE_BASE_RELOCATION)) / (UINT32)sizeof(UINT16);
         const UINT16* entries = (const UINT16*)(file.constData() + blockOff + sizeof(EFI_IMAGE_BASE_RELOCATION));
 
         for (UINT32 i = 0; i < entryCount; i++) {
@@ -1879,14 +2009,17 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
             if (relocType == EFI_IMAGE_REL_BASED_ABSOLUTE)
                 continue;
 
-            UINT32 rva = block.VirtualAddress + (entry & 0x0FFF);
-            if (rva < teFixup)
+            UINT64 rva64 = (UINT64)block.VirtualAddress + (UINT64)(entry & 0x0FFFU);
+            if (rva64 < (UINT64)teFixup)
                 return U_BAD_RELOCATION_ENTRY;
-            UINT32 loc = rva - teFixup;
+            UINT64 loc64 = rva64 - (UINT64)teFixup;
+            if (loc64 > (UINT64)fileSize)
+                return U_BAD_RELOCATION_ENTRY;
+            UINT32 loc = (UINT32)loc64;
 
             switch (relocType) {
                 case EFI_IMAGE_REL_BASED_HIGH: {
-                    if (loc + sizeof(UINT16) > (UINT32)file.size())
+                    if (fileSize - loc < sizeof(UINT16))
                         return U_BAD_RELOCATION_ENTRY;
                     UINT16 val = readUnaligned((const UINT16*)(file.constData() + loc));
                     val = (UINT16)(val + (UINT16)(((UINT32)delta) >> 16));
@@ -1894,7 +2027,7 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
                     break;
                 }
                 case EFI_IMAGE_REL_BASED_LOW: {
-                    if (loc + sizeof(UINT16) > (UINT32)file.size())
+                    if (fileSize - loc < sizeof(UINT16))
                         return U_BAD_RELOCATION_ENTRY;
                     UINT16 val = readUnaligned((const UINT16*)(file.constData() + loc));
                     val = (UINT16)(val + (UINT16)delta);
@@ -1902,7 +2035,7 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
                     break;
                 }
                 case EFI_IMAGE_REL_BASED_HIGHLOW: {
-                    if (loc + sizeof(UINT32) > (UINT32)file.size())
+                    if (fileSize - loc < sizeof(UINT32))
                         return U_BAD_RELOCATION_ENTRY;
                     UINT32 val = readUnaligned((const UINT32*)(file.constData() + loc));
                     val = (UINT32)(val + (UINT32)delta);
@@ -1910,7 +2043,7 @@ USTATUS FfsBuilder::rebase(UByteArray & executable, const UINT32 base, const UMo
                     break;
                 }
                 case EFI_IMAGE_REL_BASED_DIR64: {
-                    if (loc + sizeof(UINT64) > (UINT32)file.size())
+                    if (fileSize - loc < sizeof(UINT64))
                         return U_BAD_RELOCATION_ENTRY;
                     UINT64 val = readUnaligned((const UINT64*)(file.constData() + loc));
                     val = val + delta;

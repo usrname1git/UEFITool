@@ -807,6 +807,191 @@ static void testFitEditAndRegeneration()
     }
 }
 
+static UByteArray makeMinimalTe(UINT32 flashBase, UINT32 entryRva, UINT32 relocTargetVal, UINT16 strippedSize = 0x100)
+{
+    const UINT32 teFixup = strippedSize - (UINT32)sizeof(EFI_IMAGE_TE_HEADER);
+    UByteArray te(0x140, '\x00');
+    EFI_IMAGE_TE_HEADER* h = (EFI_IMAGE_TE_HEADER*)te.data();
+    h->Signature = EFI_IMAGE_TE_SIGNATURE;
+    h->Machine = EFI_IMAGE_FILE_MACHINE_I386;
+    h->NumberOfSections = 0;
+    h->Subsystem = EFI_IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER;
+    h->StrippedSize = strippedSize;
+    h->AddressOfEntryPoint = entryRva; // RVA in unstripped image; physical EP = ImageBase + entryRva
+    h->BaseOfCode = strippedSize;
+    // Standard EDK2 adjusted TE convention: ImageBase == flashBase - teFixup
+    h->ImageBase = (UINT64)(flashBase - teFixup);
+    h->DataDirectory[EFI_IMAGE_TE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress = teFixup + 0x100;
+    h->DataDirectory[EFI_IMAGE_TE_DIRECTORY_ENTRY_BASERELOC].Size = sizeof(EFI_IMAGE_BASE_RELOCATION) + 2 * sizeof(UINT16);
+
+    // Target DWORD at file offset 0x80 (RVA = teFixup + 0x80)
+    std::memcpy(te.data() + 0x80, &relocTargetVal, sizeof(relocTargetVal));
+
+    EFI_IMAGE_BASE_RELOCATION* br = (EFI_IMAGE_BASE_RELOCATION*)(te.data() + 0x100);
+    br->VirtualAddress = teFixup + 0x80;
+    br->SizeOfBlock = sizeof(EFI_IMAGE_BASE_RELOCATION) + 2 * sizeof(UINT16);
+    UINT16 entry0 = (UINT16)((EFI_IMAGE_REL_BASED_HIGHLOW << 12) | 0x000);
+    UINT16 entry1 = 0x0000;
+    std::memcpy(te.data() + 0x100 + sizeof(EFI_IMAGE_BASE_RELOCATION), &entry0, sizeof(entry0));
+    std::memcpy(te.data() + 0x100 + sizeof(EFI_IMAGE_BASE_RELOCATION) + 2, &entry1, sizeof(entry1));
+    return te;
+}
+
+static void testTeRebaseAndVtfChecksumAndPadFit()
+{
+    EFI_GUID gPeiCore = {0x77777778, 0x1111, 0x2222, {0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00}};
+    EFI_GUID gExtra   = {0x88888889, 0x1111, 0x2222, {0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00}};
+    EFI_GUID gVtf     = *(const EFI_GUID*)EFI_FFS_VOLUME_TOP_FILE_GUID.constData();
+    EFI_GUID padGuid  = *(const EFI_GUID*)EFI_FFS_PAD_FILE_GUID.constData();
+
+    // 1. Standard EDK2 adjusted TE PEI_CORE rebasing + VTF with FFS_ATTRIB_CHECKSUM
+    {
+        const UINT32 volSize = 0x2000;
+        const UINT32 volBase = (UINT32)(0x100000000ULL - volSize);
+        const UINT32 headerLen = 0x48;
+        const UINT32 teSecBodyBase = volBase + headerLen + sizeof(EFI_FFS_FILE_HEADER) + sizeof(EFI_COMMON_SECTION_HEADER);
+        const UINT16 strippedSize = 0x100;
+        const UINT32 teFixup = strippedSize - (UINT32)sizeof(EFI_IMAGE_TE_HEADER);
+        const UINT32 entryRva = teFixup + 0x60;
+        const UINT32 oldEntryPoint = (teSecBodyBase - teFixup) + entryRva; // == teSecBodyBase + 0x60
+        const UINT32 origRelocVal = teSecBodyBase + 0x50;
+
+        UByteArray te = makeMinimalTe(teSecBodyBase, entryRva, origRelocVal, strippedSize);
+        UByteArray peiFile = makeFfsFile(gPeiCore, EFI_FV_FILETYPE_PEI_CORE, FFS_ATTRIB_CHECKSUM, makeSection(EFI_SECTION_TE, te));
+
+        UByteArray vtfBody(0x20, '\x00');
+        std::memcpy(vtfBody.data() + 0x10, &oldEntryPoint, sizeof(oldEntryPoint));
+        // Set FFS_ATTRIB_CHECKSUM on VTF to verify checksum recalculation after patching!
+        UByteArray vtfFile = makeFfsFile(gVtf, EFI_FV_FILETYPE_RAW, FFS_ATTRIB_CHECKSUM, vtfBody);
+
+        UINT32 peiAligned = ALIGN8((UINT32)peiFile.size());
+        UINT32 vtfOff = (volSize - headerLen) - (UINT32)vtfFile.size();
+        UINT32 padSize = vtfOff - peiAligned;
+        UByteArray padFile = makeFfsFile(padGuid, EFI_FV_FILETYPE_PAD, 0, UByteArray(padSize - sizeof(EFI_FFS_FILE_HEADER), '\xFF'));
+
+        UByteArray files = appendAligned8(appendAligned8(peiFile, padFile), vtfFile);
+        UByteArray vol = makeVolume(EFI_FIRMWARE_FILE_SYSTEM2_GUID, 0x1000, 2, files);
+
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(vol) == U_SUCCESS, "parse TE PEI_CORE + checksummed VTF volume");
+
+        UModelIndex peiIdx = findFirstByTypeAndGuid(&model, model.index(0, 0), Types::File, gPeiCore);
+        expect(peiIdx.isValid(), "located TE PEI_CORE");
+        UByteArray extra = makeFfsFile(gExtra, EFI_FV_FILETYPE_FREEFORM, FFS_ATTRIB_CHECKSUM,
+                                       makeSection(EFI_SECTION_RAW, UByteArray(0x40, 'T')));
+        FfsOperations ops(&model);
+        expect(ops.insert(peiIdx, extra, CREATE_MODE_BEFORE) == U_SUCCESS, "insert file before TE PEI_CORE");
+
+        FfsBuilder builder(&model);
+        UByteArray out;
+        expect(builder.build(model.index(0, 0), out) == U_SUCCESS, "rebuild TE PEI_CORE + checksummed VTF");
+
+        TreeModel vModel;
+        FfsParser vParser(&vModel);
+        expect(vParser.parse(out) == U_SUCCESS, "re-parse rebased TE volume");
+        bool hasBadChecksum = false;
+        for (const auto& m : vParser.getMessages()) {
+            UString s = m.first;
+            if (s.contains("invalid data checksum") || s.contains("invalid header checksum"))
+                hasBadChecksum = true;
+        }
+        expect(!hasBadChecksum, "checksummed VTF data checksum recalculated after entry-point patch");
+
+        UModelIndex vPei = findFirstByTypeAndGuid(&vModel, vModel.index(0, 0), Types::File, gPeiCore);
+        UModelIndex vVtf = findFirstByTypeAndGuid(&vModel, vModel.index(0, 0), Types::File, gVtf);
+        expect(vPei.isValid() && vVtf.isValid(), "TE PEI_CORE and VTF present");
+        UINT32 newTeBase = volBase + vModel.offset(vPei) + sizeof(EFI_FFS_FILE_HEADER) + sizeof(EFI_COMMON_SECTION_HEADER);
+        UINT32 delta = newTeBase - teSecBodyBase;
+        expect(delta > 0, "TE PEI_CORE moved forward");
+
+        UModelIndex vTeSec = findFirstSectionInFile(&vModel, vPei, EFI_SECTION_TE);
+        expect(vTeSec.isValid(), "TE section present");
+        UByteArray vTeBody = vModel.body(vTeSec);
+        const EFI_IMAGE_TE_HEADER* vTeHdr = (const EFI_IMAGE_TE_HEADER*)vTeBody.constData();
+        expect(vTeHdr->ImageBase == (UINT64)(newTeBase - teFixup), "TE adjusted ImageBase updated to newBase - teFixup");
+        UINT32 patchedRelocVal = readUnaligned((const UINT32*)(vTeBody.constData() + 0x80));
+        expect(patchedRelocVal == origRelocVal + delta, "TE HIGHLOW relocation updated by exact delta");
+        UINT32 vtfEp = readUnaligned((const UINT32*)(vModel.body(vVtf).constData() + 0x10));
+        expect(vtfEp == (newTeBase - teFixup) + entryRva, "VTF entry point patched for adjusted TE PEI_CORE");
+    }
+
+    // 2. FIT slot sentinel check: non-empty data with byte[14] == 0xFF (like 0xFFFFFFC0 FIT pointer) must NOT count as free FIT slot!
+    {
+        const UINT32 volSize = 0x4000;
+        const UINT32 volBase = (UINT32)(0x100000000ULL - volSize);
+        const UINT32 headerLen = 0x48;
+        const UINT32 fitPhys = volBase + headerLen + sizeof(EFI_FFS_FILE_HEADER); // 0xFFFFC060
+
+        std::vector<INTEL_FIT_ENTRY> initFit(2);
+        std::memset(initFit.data(), 0, 2 * sizeof(INTEL_FIT_ENTRY));
+        initFit[0].Address = INTEL_FIT_SIGNATURE;
+        initFit[0].Size = 2;
+        initFit[0].Version = 0x0100;
+        initFit[0].Type = INTEL_FIT_TYPE_HEADER;
+        initFit[0].ChecksumValid = 1;
+        initFit[1].Address = 0x007D040100710070ULL;
+        initFit[1].Version = 0x0000;
+        initFit[1].Type = INTEL_FIT_TYPE_TXT_POLICY;
+        UByteArray fitSer;
+        UString err;
+        expect(FitEditor::serializeFitTable(initFit, fitSer, err) == U_SUCCESS, "serialize 2-entry FIT for sentinel test");
+
+        // Place FIT inside a non-empty PAD file with 1 true empty slot (0xFF*16) followed by a non-empty pointer sentinel whose byte[14] == 0xFF!
+        UByteArray padBody(0x40, '\xFF');
+        std::memcpy(padBody.data(), fitSer.constData(), (size_t)fitSer.size());
+        // Slot 2 (offset 0x20): all 0xFF (1 real free slot)
+        // Slot 3 (offset 0x30): non-empty 4-byte address + 12 bytes of 0xFF (byte[14] == 0xFF, NOT a free slot!)
+        UINT32 sentinelPtr = 0x12345678U;
+        std::memcpy(padBody.data() + 0x30, &sentinelPtr, sizeof(sentinelPtr));
+        UByteArray nonEmptyPad = makeFfsFile(padGuid, EFI_FV_FILETYPE_PAD, 0, padBody);
+
+        UByteArray vtfBody(0x60, '\x00');
+        std::memcpy(vtfBody.data() + vtfBody.size() - INTEL_FIT_POINTER_OFFSET, &fitPhys, sizeof(fitPhys));
+        UByteArray vtfFile = makeFfsFile(gVtf, EFI_FV_FILETYPE_RAW, 0, vtfBody);
+
+        UINT32 gapSize = (volSize - headerLen - (UINT32)vtfFile.size()) - ALIGN8((UINT32)nonEmptyPad.size());
+        UByteArray gapPad = makeFfsFile(padGuid, EFI_FV_FILETYPE_PAD, 0, UByteArray(gapSize - sizeof(EFI_FFS_FILE_HEADER), '\xFF'));
+        UByteArray files = appendAligned8(appendAligned8(nonEmptyPad, gapPad), vtfFile);
+        UByteArray vol = makeVolume(EFI_FIRMWARE_FILE_SYSTEM2_GUID, 0x1000, 4, files);
+
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(vol) == U_SUCCESS, "parse non-empty PAD FIT volume");
+        expect(parser.getFitIndex().isValid(), "FIT located inside non-empty PAD file");
+
+        UINT32 maxEntries = 0;
+        UINT8 emptyByte = 0xFF;
+        expect(FitEditor::computeMaxEntries(&model, parser.getFitIndex(), parser.getFitOffset(), 2, maxEntries, emptyByte) == U_SUCCESS,
+               "computeMaxEntries on non-empty PAD FIT");
+        expect(maxEntries == 3, "non-empty sentinel with byte[14]==0xFF NOT counted as free FIT slot (maxEntries == 3)");
+
+        // Adding 1 entry (total 3) inside the non-empty PAD file MUST persist through FfsBuilder::build()!
+        auto entries = parser.getFitEntries();
+        INTEL_FIT_ENTRY bp = {};
+        bp.Address = 0x00000000FFFFE000ULL;
+        bp.Version = 0x0100;
+        bp.Type = INTEL_FIT_TYPE_BIOS_POLICY;
+        entries.push_back(bp);
+
+        FfsOperations ops(&model);
+        UModelIndex outIdx;
+        std::vector<std::pair<UString, UModelIndex> > msgs;
+        expect(FitEditor::applyEntriesToModel(&model, &ops, parser.getFitIndex(), parser.getFitOffset(), 2, entries, outIdx, msgs) == U_SUCCESS,
+               "apply 3-entry FIT edit inside non-empty PAD file");
+
+        FfsBuilder builder(&model);
+        builder.setAutoSyncFitMicrocodes(false);
+        UByteArray outVol;
+        expect(builder.build(model.index(0, 0), outVol) == U_SUCCESS, "rebuild non-empty PAD FIT volume");
+
+        TreeModel vModel;
+        FfsParser vParser(&vModel);
+        expect(vParser.parse(outVol) == U_SUCCESS, "re-parse non-empty PAD FIT volume");
+        expect(vParser.getFitEntries().size() == 3, "FIT edit inside non-empty PAD file persisted (not silently discarded)");
+    }
+}
+
 int main()
 {
     testRoundTripAndEditOps();
@@ -814,6 +999,7 @@ int main()
     testFixedFileAndNestedVolumeGrowthAndOverflow();
     testPeiRebaseAndVtfPatch();
     testFitEditAndRegeneration();
+    testTeRebaseAndVtfChecksumAndPadFit();
 
     if (!failures)
         std::cout << "Builder regression tests passed\n";

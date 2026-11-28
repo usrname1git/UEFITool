@@ -249,6 +249,16 @@ void UEFITool::init()
     ui->menuHashBodyActions->setEnabled(false);
     ui->menuHashUncompressedActions->setEnabled(false);
     
+    // Reset dependent helpers before destroying model to avoid dangling pointers on failed open
+    delete ffsBuilder;
+    ffsBuilder = NULL;
+    delete ffsOps;
+    ffsOps = NULL;
+    delete ffsFinder;
+    ffsFinder = NULL;
+    delete ffsReport;
+    ffsReport = NULL;
+
     // Create new model ...
     delete model;
     model = new TreeModel();
@@ -1310,25 +1320,23 @@ void UEFITool::openImageFile(QString path)
     ffsParser->outputInfo();
     enableDock(ui->structureTreeDock, true);
     
-    // Enable or disable FIT tab
-    showFitTable();
-    
-    // Enable or disable Security tab
-    showSecurityInfo();
-    
-    // Enable search ...
+    // Enable search, operations, builder and reports before populating FIT toolbar
     delete ffsFinder;
     ffsFinder = new FfsFinder(model);
     ui->actionSearch->setEnabled(true);
-    // ... and other operations
     delete ffsOps;
     ffsOps = new FfsOperations(model);
     delete ffsBuilder;
     ffsBuilder = new FfsBuilder(model);
     ui->actionSaveImageFile->setEnabled(true);
-    // ... and reports
     delete ffsReport;
     ffsReport = new FfsReport(model);
+
+    // Enable or disable FIT tab
+    showFitTable();
+    
+    // Enable or disable Security tab
+    showSecurityInfo();
     
     // Enable goToBase and goToAddress
     ui->actionGoToBase->setEnabled(true);
@@ -2010,13 +2018,27 @@ USTATUS UEFITool::applyFitEntries(const std::vector<INTEL_FIT_ENTRY>& entries)
 
 USTATUS UEFITool::regenerateFitMicrocodes()
 {
-    if (!model || !ffsParser || !ffsOps || !currentFitIndex.isValid() || currentFitEntries.empty())
+    if (!model || !ffsParser || !ffsOps || !ffsBuilder || !currentFitIndex.isValid() || currentFitEntries.empty())
         return U_INVALID_PARAMETER;
 
-    std::vector<UINT64> ucodeAddrs = FitEditor::collectMicrocodeAddresses(model, ffsParser->getAddressDiff());
+    // Dry-run rebuild to compute true post-rebuild physical addresses for modified/inserted/removed microcodes
+    UByteArray rebuilt;
+    FfsBuilder dryBuilder(model);
+    dryBuilder.setAutoSyncFitMicrocodes(false);
+    USTATUS res = dryBuilder.build(model->index(0, 0), rebuilt);
+    if (res)
+        return res;
+
+    TreeModel tmpModel;
+    FfsParser tmpParser(&tmpModel);
+    res = tmpParser.parse(rebuilt);
+    if (res)
+        return res;
+
+    std::vector<UINT64> ucodeAddrs = FitEditor::collectMicrocodeAddresses(&tmpModel, tmpParser.getAddressDiff());
     std::vector<INTEL_FIT_ENTRY> updated;
     bool changed = false;
-    USTATUS res = FitEditor::regenerateMicrocodeEntries(currentFitEntries, ucodeAddrs, updated, changed);
+    res = FitEditor::regenerateMicrocodeEntries(currentFitEntries, ucodeAddrs, updated, changed);
     if (res)
         return res;
 
@@ -2025,7 +2047,13 @@ USTATUS UEFITool::regenerateFitMicrocodes()
         return U_SUCCESS;
     }
 
-    return applyFitEntries(updated);
+    const bool wasManuallyEdited = fitManuallyEdited;
+    res = applyFitEntries(updated);
+    if (res == U_SUCCESS) {
+        // Keep auto-sync enabled unless the user made separate manual FIT edits
+        fitManuallyEdited = wasManuallyEdited;
+    }
+    return res;
 }
 
 void UEFITool::fitAddEntry()
