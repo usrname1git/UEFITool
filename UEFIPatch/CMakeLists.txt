@@ -21,6 +21,7 @@ SET(PROJECT_SOURCES
  ../common/ffsops.cpp
  ../common/ffsbuilder.cpp
  ../common/ffscompress.cpp
+ ../common/fiteditor.cpp
  ../common/amd_microcode.cpp
  ../common/fitparser.cpp
  ../common/ffsreport.cpp

@@ -78,6 +78,26 @@ std::vector<std::pair<std::vector<UString>, UModelIndex> > FfsParser::getFitTabl
     return fitParser->getFitTable();
 }
 
+UModelIndex FfsParser::getFitIndex() const
+{
+    return fitParser->getFitIndex();
+}
+
+UINT32 FfsParser::getFitOffset() const
+{
+    return fitParser->getFitOffset();
+}
+
+std::vector<INTEL_FIT_ENTRY> FfsParser::getFitEntries() const
+{
+    return fitParser->getFitEntries();
+}
+
+bool FfsParser::hasBootGuard() const
+{
+    return fitParser->hasBootGuard();
+}
+
 // Obtain security info from FIT parser
 UString FfsParser::getSecurityInfo() const {
     return securityInfo + fitParser->getSecurityInfo();
@@ -4626,7 +4646,7 @@ USTATUS FfsParser::parseMicrocodeVolumeBody(const UModelIndex & index)
     return U_SUCCESS;
 }
 
-USTATUS FfsParser::parseIntelMicrocodeHeader(const UByteArray & microcode, const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index)
+USTATUS FfsParser::parseIntelMicrocodeHeader(const UByteArray & microcode, const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index, const UINT8 mode)
 {
     // We have enough data to fit the header
     if ((UINT32)microcode.size() <  sizeof(INTEL_MICROCODE_HEADER)) {
@@ -4744,7 +4764,7 @@ USTATUS FfsParser::parseIntelMicrocodeHeader(const UByteArray & microcode, const
     + extendedHeaderInfo;
     
     // Add tree item
-    index = model->addItem(localOffset, Types::IntelMicrocode, 0, name, UString(), info, UByteArray(), microcodeBinary, UByteArray(), Fixed, parent);
+    index = model->addItem(localOffset, Types::IntelMicrocode, 0, name, UString(), info, UByteArray(), microcodeBinary, UByteArray(), Fixed, parent, mode);
     if (msgInvalidChecksum)
         msg(usprintf("%s: invalid microcode checksum %08Xh, should be %08Xh", __FUNCTION__, ucodeHeader->Checksum, calculated), index);
     if (msgUnknownOrDamagedMicrocodeTail)

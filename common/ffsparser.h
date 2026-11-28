@@ -113,6 +113,10 @@ public:
     
     // Obtain parsed FIT table
     std::vector<std::pair<std::vector<UString>, UModelIndex> > getFitTable() const;
+    UModelIndex getFitIndex() const;
+    UINT32 getFitOffset() const;
+    std::vector<INTEL_FIT_ENTRY> getFitEntries() const;
+    bool hasBootGuard() const;
 
     // Obtain Security Info
     UString getSecurityInfo() const;
@@ -204,7 +208,7 @@ private:
     UINT32  getFileSize(const UByteArray & volume, const UINT32 fileOffset, const UINT8 ffsVersion, const UINT8 revision);
     UINT32  getSectionSize(const UByteArray & file, const UINT32 sectionOffset, const UINT8 ffsVersion);
     
-    USTATUS parseIntelMicrocodeHeader(const UByteArray & store, const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index);
+    USTATUS parseIntelMicrocodeHeader(const UByteArray & store, const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index, const UINT8 mode = CREATE_MODE_APPEND);
     bool intelMicrocodeHeaderValid(const INTEL_MICROCODE_HEADER* ucodeHeader);
 
     USTATUS searchForAmdMicrocode(const UModelIndex & index);

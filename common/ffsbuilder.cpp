@@ -15,6 +15,7 @@
 #include "descriptor.h"
 #include "ffs.h"
 #include "ffscompress.h"
+#include "fiteditor.h"
 #include "peimage.h"
 #include "utility.h"
 #include "nvram.h"
@@ -121,21 +122,32 @@ USTATUS FfsBuilder::build(const UModelIndex & root, UByteArray & image)
     if (!root.isValid())
         return U_INVALID_PARAMETER;
 
+    const bool isTopLevel = (!root.parent().isValid() || model->type(root.parent()) == Types::Root);
+    const UINT8 rootAction = model->action(root);
+    USTATUS result = U_NOT_IMPLEMENTED;
+
     switch (model->type(root)) {
         case Types::Capsule:
-            return buildCapsule(root, image);
+            result = buildCapsule(root, image);
+            break;
         case Types::Image:
             if (model->subtype(root) == Subtypes::IntelImage)
-                return buildIntelImage(root, image);
-            return buildRawArea(root, image, true, true);
+                result = buildIntelImage(root, image);
+            else
+                result = buildRawArea(root, image, true, true);
+            break;
         case Types::Region:
-            return buildRawArea(root, image, true, true);
+            result = buildRawArea(root, image, true, true);
+            break;
         case Types::Padding:
-            return buildPadding(root, image);
+            result = buildPadding(root, image);
+            break;
         case Types::FreeSpace:
-            return buildFreeSpace(root, image);
+            result = buildFreeSpace(root, image);
+            break;
         case Types::Volume:
-            return buildVolume(root, image);
+            result = buildVolume(root, image);
+            break;
         case Types::File: {
             UINT8 ffsVersion = getParentVolumeFfsVersion(model, root);
             UINT8 revision = 2;
@@ -146,33 +158,57 @@ USTATUS FfsBuilder::build(const UModelIndex & root, UByteArray & image)
                 revision = pdata->revision;
                 polarity = pdata->emptyByte ? ERASE_POLARITY_TRUE : ERASE_POLARITY_FALSE;
             }
-            return buildFile(root, ffsVersion, revision, polarity, 0, image);
+            result = buildFile(root, ffsVersion, revision, polarity, 0, image);
+            break;
         }
         case Types::Section: {
             UINT8 ffsVersion = getParentVolumeFfsVersion(model, root);
-            return buildSection(root, ffsVersion, 0, image);
+            result = buildSection(root, ffsVersion, 0, image);
+            break;
         }
         default:
             if (isNvramStoreType(model->type(root)))
-                return buildNvramStore(root, image);
-            if (model->action(root) == Actions::NoAction || model->action(root) == Actions::DoNotRebuild) {
+                result = buildNvramStore(root, image);
+            else if (model->action(root) == Actions::NoAction || model->action(root) == Actions::DoNotRebuild) {
                 image = model->full(root);
-                return U_SUCCESS;
+                result = U_SUCCESS;
             }
-            if (model->action(root) == Actions::Remove) {
+            else if (model->action(root) == Actions::Remove) {
                 image.clear();
-                return U_SUCCESS;
+                result = U_SUCCESS;
             }
-            if (model->action(root) == Actions::Erase) {
-                return erase(root, image);
+            else if (model->action(root) == Actions::Erase) {
+                result = erase(root, image);
             }
-            if (model->action(root) == Actions::Replace || model->action(root) == Actions::Insert) {
+            else if (model->action(root) == Actions::Replace || model->action(root) == Actions::Insert) {
                 image = model->full(root);
-                return U_SUCCESS;
+                result = U_SUCCESS;
             }
-            msg(UString("build: unsupported item type ") + itemTypeToUString(model->type(root)), root);
-            return U_NOT_IMPLEMENTED;
+            else {
+                msg(UString("build: unsupported item type ") + itemTypeToUString(model->type(root)), root);
+                return U_NOT_IMPLEMENTED;
+            }
+            break;
     }
+
+    if (result != U_SUCCESS)
+        return result;
+
+#ifdef U_ENABLE_FIT_PARSING_SUPPORT
+    if (isTopLevel && autoSyncFitMicrocodes
+        && rootAction != Actions::NoAction && rootAction != Actions::DoNotRebuild
+        && (model->type(root) == Types::Capsule || model->type(root) == Types::Image)) {
+        bool fitChanged = false;
+        std::vector<std::pair<UString, UModelIndex> > fitMsgs;
+        USTATUS fitRes = FitEditor::syncMicrocodeEntriesInImage(image, false, fitChanged, fitMsgs);
+        for (size_t i = 0; i < fitMsgs.size(); i++)
+            messagesVector.push_back(fitMsgs[i]);
+        if (fitRes != U_SUCCESS)
+            return fitRes;
+    }
+#endif
+
+    return U_SUCCESS;
 }
 
 USTATUS FfsBuilder::buildCapsule(const UModelIndex & index, UByteArray & capsule)

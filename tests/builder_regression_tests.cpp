@@ -5,6 +5,9 @@
 #include "../common/ffscompress.h"
 #include "../common/ffsops.h"
 #include "../common/ffsparser.h"
+#include "../common/fiteditor.h"
+#include "../common/intel_fit.h"
+#include "../common/intel_microcode.h"
 #include "../common/peimage.h"
 #include "../common/treemodel.h"
 #include "../common/utility.h"
@@ -567,12 +570,250 @@ static void testPeiRebaseAndVtfPatch()
     expect(vtfEp == expectedNewEp, "VTF PEI Core entry point patched to new address");
 }
 
+static UByteArray makeSyntheticIntelMicrocode(UINT32 cpuSig, UINT32 updateRev, UINT32 totalSize = 0x800)
+{
+    UByteArray ucode(totalSize, '\x00');
+    INTEL_MICROCODE_HEADER* h = (INTEL_MICROCODE_HEADER*)ucode.data();
+    h->HeaderType = 1;
+    h->UpdateRevision = updateRev;
+    h->DateYear = 0x2026;
+    h->DateDay = 0x28;
+    h->DateMonth = 0x11;
+    h->ProcessorSignature = cpuSig;
+    h->Checksum = 0;
+    h->LoaderRevision = 1;
+    h->PlatformIds = 0x01;
+    h->DataSize = totalSize - sizeof(INTEL_MICROCODE_HEADER);
+    h->TotalSize = totalSize;
+    h->Checksum = calculateChecksum32((const UINT32*)ucode.constData(), totalSize);
+    return ucode;
+}
+
+static void testFitEditAndRegeneration()
+{
+    EFI_GUID gFitFile   = {0xB52282EE, 0x9B66, 0x44B9, {0xB1, 0xCF, 0x7E, 0x50, 0x40, 0xF7, 0x87, 0xC1}};
+    EFI_GUID gUcodeFile = {0x17088572, 0x377F, 0x44EF, {0x8F, 0x4E, 0xB0, 0x9F, 0xFF, 0x46, 0xA0, 0x70}};
+    EFI_GUID gVtf       = *(const EFI_GUID*)EFI_FFS_VOLUME_TOP_FILE_GUID.constData();
+
+    const UINT32 volSize = 0x10000; // 64 KiB volume -> 0xFFFF0000..0xFFFFFFFF
+    const UINT32 volBase = (UINT32)(0x100000000ULL - volSize);
+    const UINT32 headerLen = 0x48;
+
+    // Place FIT file at offset 0x48 -> body starts at 0x60 (16-byte aligned!)
+    const UINT32 fitBodyOffset = headerLen + sizeof(EFI_FFS_FILE_HEADER); // 0x60
+    const UINT32 fitPhysAddr = volBase + fitBodyOffset;
+    const UINT32 fitBodySize = 0x100; // 16 slots capacity
+
+    // Microcode file starts right after FIT file (0x48 + 0x18 + 0x100 = 0x160; body at 0x178 -> pad 8 bytes inside or align to 0x180)
+    // Add 0x20 pad file so ucode file starts at 0x168 -> body at 0x180 (16-byte aligned!)
+    EFI_GUID padGuid = *(const EFI_GUID*)EFI_FFS_PAD_FILE_GUID.constData();
+    UByteArray alignPad = makeFfsFile(padGuid, EFI_FV_FILETYPE_PAD, 0, UByteArray(0x28 - sizeof(EFI_FFS_FILE_HEADER), '\xFF'));
+    // Wait: FIT file size = 0x118 (aligned 8 -> 0x118). 0x48 + 0x118 = 0x160.
+    // Pad file of 0x28 -> ends at 0x188. Ucode file header = 0x18 -> body at 0x1A0 (16-byte aligned!).
+    const UINT32 ucodeBodyOffset = headerLen + (sizeof(EFI_FFS_FILE_HEADER) + fitBodySize) + 0x28 + sizeof(EFI_FFS_FILE_HEADER); // 0x1A0
+    const UINT32 ucode1Phys = volBase + ucodeBodyOffset;
+    const UINT32 ucode2Phys = ucode1Phys + 0x800;
+
+    // Build initial FIT table (ChecksumValid = 1, 2 microcodes + 1 TXT policy = 4 entries)
+    std::vector<INTEL_FIT_ENTRY> initFit;
+    {
+        INTEL_FIT_ENTRY hdr = {};
+        hdr.Address = INTEL_FIT_SIGNATURE;
+        hdr.Size = 4;
+        hdr.Version = 0x0100;
+        hdr.Type = INTEL_FIT_TYPE_HEADER;
+        hdr.ChecksumValid = 1;
+        initFit.push_back(hdr);
+
+        INTEL_FIT_ENTRY mc1 = {};
+        mc1.Address = ucode1Phys;
+        mc1.Version = 0x0100;
+        mc1.Type = INTEL_FIT_TYPE_MICROCODE;
+        initFit.push_back(mc1);
+
+        INTEL_FIT_ENTRY mc2 = {};
+        mc2.Address = ucode2Phys;
+        mc2.Version = 0x0100;
+        mc2.Type = INTEL_FIT_TYPE_MICROCODE;
+        initFit.push_back(mc2);
+
+        INTEL_FIT_ENTRY txt = {};
+        txt.Address = 0x007D040100710070ULL;
+        txt.Version = 0x0000;
+        txt.Type = INTEL_FIT_TYPE_TXT_POLICY;
+        initFit.push_back(txt);
+    }
+    UByteArray serializedFit;
+    UString errMsg;
+    expect(FitEditor::serializeFitTable(initFit, serializedFit, errMsg) == U_SUCCESS, "serialize initial FIT table");
+    UByteArray fitBody(fitBodySize, '\xFF');
+    std::memcpy(fitBody.data(), serializedFit.constData(), (size_t)serializedFit.size());
+    UByteArray fitFile = makeFfsFile(gFitFile, EFI_FV_FILETYPE_RAW, FFS_ATTRIB_CHECKSUM | FFS_ATTRIB_FIXED, fitBody);
+
+    UByteArray uc1 = makeSyntheticIntelMicrocode(0x000B0671, 0x0000012B, 0x800);
+    UByteArray uc2 = makeSyntheticIntelMicrocode(0x00090672, 0x00000037, 0x800);
+    UByteArray uc3 = makeSyntheticIntelMicrocode(0x000B0670, 0x0000000E, 0x800);
+    UByteArray ucodeFile = makeFfsFile(gUcodeFile, EFI_FV_FILETYPE_RAW, FFS_ATTRIB_CHECKSUM, uc1 + uc2);
+
+    // Build VTF at end of volume with FIT pointer at EOF - 0x40
+    UByteArray vtfBody(0x60, '\x00');
+    std::memcpy(vtfBody.data() + vtfBody.size() - INTEL_FIT_POINTER_OFFSET, &fitPhysAddr, sizeof(fitPhysAddr));
+    UByteArray vtfFile = makeFfsFile(gVtf, EFI_FV_FILETYPE_RAW, 0, vtfBody);
+
+    UByteArray files = appendAligned8(appendAligned8(fitFile, alignPad), ucodeFile);
+    UINT32 filesAligned = ALIGN8((UINT32)files.size());
+    UINT32 vtfOff = (volSize - headerLen) - (UINT32)vtfFile.size();
+    UINT32 tailPadSize = vtfOff - filesAligned;
+    UByteArray tailPad = makeFfsFile(padGuid, EFI_FV_FILETYPE_PAD, 0, UByteArray(tailPadSize - sizeof(EFI_FFS_FILE_HEADER), '\xFF'));
+    files = appendAligned8(appendAligned8(files, tailPad), vtfFile);
+    UByteArray img = makeVolume(EFI_FIRMWARE_FILE_SYSTEM2_GUID, 0x1000, 16, files);
+
+    // 1. Parse initial FIT image and verify 4 FIT entries
+    {
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(img) == U_SUCCESS, "parse synthetic FIT+microcode image");
+        expect(parser.getFitIndex().isValid(), "FIT index discovered");
+        expect(parser.getFitEntries().size() == 4, "initial FIT has 4 entries");
+    }
+
+    // 2. Insert 3rd microcode after microcode #2 -> FfsBuilder auto-regenerates FIT (5 entries + valid checksum!)
+    UByteArray imgWith3Uc;
+    {
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(img) == U_SUCCESS, "parse for microcode insert");
+        UModelIndex ucFileIdx = findFirstByTypeAndGuid(&model, model.index(0, 0), Types::File, gUcodeFile);
+        expect(ucFileIdx.isValid() && model.rowCount(ucFileIdx) == 2, "found 2 initial IntelMicrocode children");
+        UModelIndex uc2Idx = ucFileIdx.model()->index(1, 0, ucFileIdx);
+
+        FfsOperations ops(&model);
+        expect(ops.insert(uc2Idx, uc3, CREATE_MODE_AFTER) == U_SUCCESS, "insert 3rd Intel microcode after 2nd");
+
+        FfsBuilder builder(&model);
+        expect(builder.build(model.index(0, 0), imgWith3Uc) == U_SUCCESS, "build with auto FIT regeneration (3 microcodes)");
+        expect(imgWith3Uc.size() == img.size(), "FIT-regenerated image keeps exact size");
+
+        TreeModel vModel;
+        FfsParser vParser(&vModel);
+        expect(vParser.parse(imgWith3Uc) == U_SUCCESS, "re-parse image with 3 microcodes");
+        auto vEntries = vParser.getFitEntries();
+        expect(vEntries.size() == 5, "FIT auto-regenerated to 5 entries (Header + 3 microcodes + TXT)");
+        expect(vEntries[0].ChecksumValid == 1, "FIT header preserved ChecksumValid=1");
+        expect(vEntries[1].Type == INTEL_FIT_TYPE_MICROCODE && vEntries[1].Address == ucode1Phys, "FIT mc #1 address exact");
+        expect(vEntries[2].Type == INTEL_FIT_TYPE_MICROCODE && vEntries[2].Address == ucode2Phys, "FIT mc #2 address exact");
+        expect(vEntries[3].Type == INTEL_FIT_TYPE_MICROCODE && vEntries[3].Address == ucode2Phys + 0x800, "FIT mc #3 address exact");
+        expect(vEntries[4].Type == INTEL_FIT_TYPE_TXT_POLICY, "FIT preserved TXT policy entry after microcodes");
+        // Verify ZERO invalid FIT checksum or invalid FFS checksum warnings
+        bool hasBadChecksum = false;
+        for (const auto& m : vParser.getMessages()) {
+            UString s = m.first;
+            if (s.contains("invalid FIT") || s.contains("invalid header checksum") || s.contains("invalid data checksum"))
+                hasBadChecksum = true;
+        }
+        expect(!hasBadChecksum, "FIT table and containing FFS checksums valid after auto-regeneration");
+    }
+
+    // 3. Remove microcode #1 from 3-microcode image -> FIT auto-shrinks to 4 entries & updates shifted addresses
+    {
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(imgWith3Uc) == U_SUCCESS, "parse 3-microcode image for remove test");
+        UModelIndex ucFileIdx = findFirstByTypeAndGuid(&model, model.index(0, 0), Types::File, gUcodeFile);
+        expect(ucFileIdx.isValid() && model.rowCount(ucFileIdx) == 3, "found 3 IntelMicrocode children");
+        UModelIndex uc1Idx = ucFileIdx.model()->index(0, 0, ucFileIdx);
+
+        FfsOperations ops(&model);
+        expect(ops.remove(uc1Idx) == U_SUCCESS, "remove 1st Intel microcode");
+
+        FfsBuilder builder(&model);
+        UByteArray imgWith2Uc;
+        expect(builder.build(model.index(0, 0), imgWith2Uc) == U_SUCCESS, "build after microcode remove");
+
+        TreeModel vModel;
+        FfsParser vParser(&vModel);
+        expect(vParser.parse(imgWith2Uc) == U_SUCCESS, "re-parse image after microcode remove");
+        auto vEntries = vParser.getFitEntries();
+        expect(vEntries.size() == 4, "FIT auto-shrunk to 4 entries (Header + 2 microcodes + TXT)");
+        expect(vEntries[1].Address == ucode1Phys && vEntries[2].Address == ucode2Phys, "remaining 2 microcodes shifted and FIT addresses updated");
+    }
+
+    // 4. Explicit FIT edit: add Type 0x09 (BIOS Policy) -> auto-sorts before TXT (0x0A), fail-closed on overflow & misalignment
+    {
+        TreeModel model;
+        FfsParser parser(&model);
+        expect(parser.parse(img) == U_SUCCESS, "parse for explicit FIT edit");
+        auto entries = parser.getFitEntries();
+
+        // Unaligned microcode address MUST fail closed
+        {
+            auto bad = entries;
+            INTEL_FIT_ENTRY unaligned = {};
+            unaligned.Address = ucode1Phys + 4;
+            unaligned.Version = 0x0100;
+            unaligned.Type = INTEL_FIT_TYPE_MICROCODE;
+            bad.push_back(unaligned);
+            UByteArray tmp;
+            UString err;
+            expect(FitEditor::serializeFitTable(bad, tmp, err) == U_INVALID_FIT, "unaligned FIT microcode fails closed");
+        }
+
+        // Capacity overflow (> 16 slots) MUST fail closed
+        {
+            auto tooMany = entries;
+            for (int i = 0; i < 16; i++) {
+                INTEL_FIT_ENTRY e = {};
+                e.Address = ucode1Phys;
+                e.Version = 0x0100;
+                e.Type = INTEL_FIT_TYPE_MICROCODE;
+                tooMany.push_back(e);
+            }
+            FfsOperations ops(&model);
+            UModelIndex outIdx;
+            std::vector<std::pair<UString, UModelIndex> > msgs;
+            expect(FitEditor::applyEntriesToModel(&model, &ops, parser.getFitIndex(), parser.getFitOffset(),
+                                                  (UINT32)entries.size(), tooMany, outIdx, msgs) == U_INVALID_FIT,
+                   "FIT capacity overflow fails closed");
+        }
+
+        // Valid explicit add of Type 0x09 (BIOS Policy)
+        INTEL_FIT_ENTRY bp = {};
+        bp.Address = 0x00000000FFFF8000ULL;
+        bp.Size = 0x10;
+        bp.Version = 0x0100;
+        bp.Type = INTEL_FIT_TYPE_BIOS_POLICY;
+        entries.push_back(bp);
+
+        FfsOperations ops(&model);
+        UModelIndex outIdx;
+        std::vector<std::pair<UString, UModelIndex> > msgs;
+        expect(FitEditor::applyEntriesToModel(&model, &ops, parser.getFitIndex(), parser.getFitOffset(),
+                                              (UINT32)parser.getFitEntries().size(), entries, outIdx, msgs) == U_SUCCESS,
+               "explicit FIT entry add succeeds");
+
+        FfsBuilder builder(&model);
+        builder.setAutoSyncFitMicrocodes(false);
+        UByteArray outImg;
+        expect(builder.build(model.index(0, 0), outImg) == U_SUCCESS, "build after explicit FIT edit");
+
+        TreeModel vModel;
+        FfsParser vParser(&vModel);
+        expect(vParser.parse(outImg) == U_SUCCESS, "re-parse after explicit FIT edit");
+        auto vEntries = vParser.getFitEntries();
+        expect(vEntries.size() == 5, "explicit FIT edit persisted 5 entries");
+        expect(vEntries[3].Type == INTEL_FIT_TYPE_BIOS_POLICY && vEntries[3].Address == 0xFFFF8000ULL,
+               "Type 0x09 sorted cleanly before Type 0x0A");
+        expect(vEntries[4].Type == INTEL_FIT_TYPE_TXT_POLICY, "TXT policy remains last");
+    }
+}
+
 int main()
 {
     testRoundTripAndEditOps();
     testCompressionRoundTrips();
     testFixedFileAndNestedVolumeGrowthAndOverflow();
     testPeiRebaseAndVtfPatch();
+    testFitEditAndRegeneration();
 
     if (!failures)
         std::cout << "Builder regression tests passed\n";

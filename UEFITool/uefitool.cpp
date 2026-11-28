@@ -45,7 +45,15 @@ UEFITool::UEFITool(QWidget *parent) :
 QMainWindow(parent),
 ui(new Ui::UEFITool),
 version(tr(PROGRAM_VERSION)),
-markingEnabled(true)
+markingEnabled(true),
+fitAddButton(nullptr),
+fitEditButton(nullptr),
+fitRemoveButton(nullptr),
+fitRegenerateButton(nullptr),
+fitCapacityLabel(nullptr),
+currentFitOffset(0),
+currentFitStoredCount(0),
+fitManuallyEdited(false)
 {
     clipboard = QApplication::clipboard();
 
@@ -54,6 +62,32 @@ markingEnabled(true)
     setStyle(new DockProxyStyle(style()));
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
+
+    // Add FIT editing toolbar above fitTableWidget
+    QHBoxLayout* fitToolbarLayout = new QHBoxLayout();
+    fitToolbarLayout->setContentsMargins(0, 0, 0, 0);
+    fitAddButton = new QPushButton(tr("Add entry..."), ui->fitWidgetContents);
+    fitEditButton = new QPushButton(tr("Edit entry..."), ui->fitWidgetContents);
+    fitRemoveButton = new QPushButton(tr("Remove entry"), ui->fitWidgetContents);
+    fitRegenerateButton = new QPushButton(tr("Regenerate microcodes"), ui->fitWidgetContents);
+    fitCapacityLabel = new QLabel(ui->fitWidgetContents);
+    fitAddButton->setObjectName("fitAddButton");
+    fitEditButton->setObjectName("fitEditButton");
+    fitRemoveButton->setObjectName("fitRemoveButton");
+    fitRegenerateButton->setObjectName("fitRegenerateButton");
+    fitCapacityLabel->setObjectName("fitCapacityLabel");
+    fitToolbarLayout->addWidget(fitAddButton);
+    fitToolbarLayout->addWidget(fitEditButton);
+    fitToolbarLayout->addWidget(fitRemoveButton);
+    fitToolbarLayout->addWidget(fitRegenerateButton);
+    fitToolbarLayout->addStretch(1);
+    fitToolbarLayout->addWidget(fitCapacityLabel);
+    ui->verticalLayout_4->insertLayout(0, fitToolbarLayout);
+    connect(fitAddButton, SIGNAL(clicked()), this, SLOT(fitAddEntry()));
+    connect(fitEditButton, SIGNAL(clicked()), this, SLOT(fitEditEntry()));
+    connect(fitRemoveButton, SIGNAL(clicked()), this, SLOT(fitRemoveEntry()));
+    connect(fitRegenerateButton, SIGNAL(clicked()), this, SLOT(fitRegenerateMicrocodes()));
+    connect(ui->fitTableWidget, SIGNAL(itemSelectionChanged()), this, SLOT(updateFitToolbarState()));
     dockTimer.setSingleShot(true);
     searchDialog = new SearchDialog(this);
     hexViewDialog = new HexViewDialog(this);
@@ -176,6 +210,12 @@ void UEFITool::init()
     ui->fitTableWidget->clear();
     ui->fitTableWidget->setRowCount(0);
     ui->fitTableWidget->setColumnCount(0);
+    currentFitIndex = QModelIndex();
+    currentFitOffset = 0;
+    currentFitStoredCount = 0;
+    currentFitEntries.clear();
+    fitManuallyEdited = false;
+    updateFitToolbarState();
     ui->infoEdit->clear();
     ui->securityEdit->clear();
     contextEventWidget = nullptr;
@@ -452,13 +492,13 @@ void UEFITool::populateUi(const QModelIndex &current)
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
     ui->actionRebuild->setEnabled(type == Types::Region || type == Types::Volume || type == Types::File || type == Types::Section);
     ui->actionDoNotRebuild->setEnabled(type == Types::Region || type == Types::Volume || type == Types::File || type == Types::Section);
-    ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section || type == Types::IntelMicrocode);
     ui->actionInsertInto->setEnabled((type == Types::Volume && (subtype == Subtypes::Ffs2Volume || subtype == Subtypes::Ffs3Volume))
                                      || (type == Types::File && subtype != EFI_FV_FILETYPE_ALL && subtype != EFI_FV_FILETYPE_RAW && subtype != EFI_FV_FILETYPE_PAD)
                                      || (type == Types::Section && (subtype == EFI_SECTION_COMPRESSION || subtype == EFI_SECTION_GUID_DEFINED || subtype == EFI_SECTION_DISPOSABLE)));
-    ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section);
-    ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section);
-    ui->actionReplace->setEnabled(type == Types::Region || type == Types::Padding || type == Types::Volume || type == Types::File || type == Types::Section || isEditableStore);
+    ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section || type == Types::IntelMicrocode);
+    ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section || type == Types::IntelMicrocode);
+    ui->actionReplace->setEnabled(type == Types::Region || type == Types::Padding || type == Types::Volume || type == Types::File || type == Types::Section || type == Types::IntelMicrocode || isEditableStore);
     ui->actionReplaceBody->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section || isEditableStore);
     
     ui->menuMessageActions->setEnabled(false);
@@ -695,7 +735,10 @@ void UEFITool::insert(const UINT8 mode)
 
     UINT8 type = model->type(index);
     QString path;
-    if ((type == Types::Volume && mode == CREATE_MODE_PREPEND)
+    if (type == Types::IntelMicrocode) {
+        path = QFileDialog::getOpenFileName(this, tr("Select Intel microcode file to insert"), currentDir, tr("Microcode files (*.bin *.mcb *.pdb);;All files (*)"));
+    }
+    else if ((type == Types::Volume && mode == CREATE_MODE_PREPEND)
         || (type == Types::File && (mode == CREATE_MODE_BEFORE || mode == CREATE_MODE_AFTER))) {
         path = QFileDialog::getOpenFileName(this, tr("Select FFS file to insert"), currentDir, tr("FFS files (*.ffs *.bin);;All files (*)"));
     }
@@ -772,9 +815,10 @@ void UEFITool::replace(const UINT8 mode)
             case Types::Region:  path = QFileDialog::getOpenFileName(this, tr("Select region file to replace with"), currentDir, tr("Region files (*.rgn *.bin);;All files (*)")); break;
             case Types::Padding: path = QFileDialog::getOpenFileName(this, tr("Select padding file to replace with"), currentDir, tr("Padding files (*.pad *.bin);;All files (*)")); break;
             case Types::Volume:  path = QFileDialog::getOpenFileName(this, tr("Select volume file to replace with"), currentDir, tr("Volume files (*.vol *.bin);;All files (*)")); break;
-            case Types::File:    path = QFileDialog::getOpenFileName(this, tr("Select FFS file to replace with"), currentDir, tr("FFS files (*.ffs *.bin);;All files (*)")); break;
-            case Types::Section: path = QFileDialog::getOpenFileName(this, tr("Select section file to replace with"), currentDir, tr("Section files (*.sct *.bin);;All files (*)")); break;
-            default:             path = QFileDialog::getOpenFileName(this, tr("Select file to replace with"), currentDir, tr("Binary files (*.bin);;All files (*)")); break;
+            case Types::File:           path = QFileDialog::getOpenFileName(this, tr("Select FFS file to replace with"), currentDir, tr("FFS files (*.ffs *.bin);;All files (*)")); break;
+            case Types::Section:        path = QFileDialog::getOpenFileName(this, tr("Select section file to replace with"), currentDir, tr("Section files (*.sct *.bin);;All files (*)")); break;
+            case Types::IntelMicrocode: path = QFileDialog::getOpenFileName(this, tr("Select Intel microcode file to replace with"), currentDir, tr("Microcode files (*.bin *.mcb *.pdb);;All files (*)")); break;
+            default:                    path = QFileDialog::getOpenFileName(this, tr("Select file to replace with"), currentDir, tr("Binary files (*.bin);;All files (*)")); break;
         }
     }
     else if (mode == REPLACE_MODE_BODY) {
@@ -1013,6 +1057,7 @@ USTATUS UEFITool::saveImageFile(QString path, bool interactive)
 
     QByteArray reconstructed;
     ffsBuilder->clearMessages();
+    ffsBuilder->setAutoSyncFitMicrocodes(!fitManuallyEdited);
     USTATUS result = ffsBuilder->build(model->index(0, 0), reconstructed);
     showBuilderMessages();
     if (result) {
@@ -1659,9 +1704,16 @@ void UEFITool::writeSettings()
 void UEFITool::showFitTable()
 {
     std::vector<std::pair<std::vector<UString>, UModelIndex> > fitTable = ffsParser->getFitTable();
+    currentFitIndex = ffsParser->getFitIndex();
+    currentFitOffset = ffsParser->getFitOffset();
+    currentFitEntries = ffsParser->getFitEntries();
+    currentFitStoredCount = (UINT32)currentFitEntries.size();
+    fitManuallyEdited = false;
+
     if (fitTable.empty()) {
         // Disable FIT tab
         enableDock(ui->fitDock, false);
+        updateFitToolbarState();
         return;
     }
     
@@ -1689,7 +1741,350 @@ void UEFITool::showFitTable()
     
     ui->fitTableWidget->resizeColumnsToContents();
     ui->fitTableWidget->resizeRowsToContents();
+    updateFitToolbarState();
     ui->fitDock->raise();
+}
+
+void UEFITool::updateFitToolbarState()
+{
+    const bool hasFit = currentFitIndex.isValid() && !currentFitEntries.empty() && model && ffsOps;
+    const int selectedRow = ui->fitTableWidget ? ui->fitTableWidget->currentRow() : -1;
+    const bool hasValidRow = hasFit && selectedRow >= 0 && selectedRow < (int)currentFitEntries.size();
+
+    if (fitAddButton)
+        fitAddButton->setEnabled(hasFit);
+    if (fitEditButton)
+        fitEditButton->setEnabled(hasValidRow);
+    if (fitRemoveButton)
+        fitRemoveButton->setEnabled(hasValidRow && selectedRow > 0);
+    if (fitRegenerateButton)
+        fitRegenerateButton->setEnabled(hasFit);
+
+    if (fitCapacityLabel) {
+        if (hasFit) {
+            UINT32 maxEntries = 0;
+            UINT8 emptyByte = 0xFF;
+            if (FitEditor::computeMaxEntries(model, currentFitIndex, currentFitOffset, currentFitStoredCount, maxEntries, emptyByte) == U_SUCCESS) {
+                fitCapacityLabel->setText(tr("%1 / %2 slots").arg((int)currentFitEntries.size()).arg(maxEntries));
+            }
+            else {
+                fitCapacityLabel->setText(tr("%1 entries").arg((int)currentFitEntries.size()));
+            }
+        }
+        else {
+            fitCapacityLabel->clear();
+        }
+    }
+}
+
+void UEFITool::refreshFitTableFromEntries()
+{
+    ui->fitTableWidget->clear();
+    ui->fitTableWidget->setRowCount((int)currentFitEntries.size());
+    ui->fitTableWidget->setColumnCount(6);
+    ui->fitTableWidget->setHorizontalHeaderLabels(QStringList() << tr("Address") << tr("Size") << tr("Version") << tr("Checksum") << tr("Type") << tr("Information"));
+
+    const UINT64 addrDiff = ffsParser ? ffsParser->getAddressDiff() : 0x100000000ULL;
+    for (size_t i = 0; i < currentFitEntries.size(); i++) {
+        const INTEL_FIT_ENTRY& e = currentFitEntries[i];
+        QString addrStr;
+        QString sizeStr;
+        QString infoStr;
+        QModelIndex targetIdx = currentFitIndex;
+
+        if (i == 0 && e.Type == INTEL_FIT_TYPE_HEADER) {
+            addrStr = "_FIT_            ";
+            sizeStr = QString("%1h").arg(e.Size * (UINT32)sizeof(INTEL_FIT_ENTRY), 8, 16, QChar('0')).toUpper();
+            infoStr = e.ChecksumValid ? tr("Checksum valid (auto-calculated)") : tr("Checksum disabled");
+        }
+        else {
+            addrStr = QString("%1h").arg((qulonglong)e.Address, 16, 16, QChar('0')).toUpper();
+            sizeStr = QString("%1h").arg(e.Size, 8, 16, QChar('0')).toUpper();
+            if (model && addrDiff <= 0xFFFFFFFFULL && e.Address > addrDiff && e.Address < 0xFFFFFFFFULL) {
+                QModelIndex found = model->findByBase((UINT32)(e.Address - addrDiff));
+                if (found.isValid()) {
+                    targetIdx = found;
+                    infoStr = model->name(found);
+                }
+            }
+            if ((e.Type == INTEL_FIT_TYPE_TXT_POLICY || e.Type == INTEL_FIT_TYPE_TPM_POLICY) && e.Version == 0) {
+                const INTEL_FIT_INDEX_IO_ADDRESS* p = (const INTEL_FIT_INDEX_IO_ADDRESS*)&e;
+                infoStr = usprintf("Index: %04Xh, BitPosition: %02Xh, AccessWidth: %02Xh, DataRegAddr: %04Xh, IndexRegAddr: %04Xh",
+                                   p->Index, p->BitPosition, p->AccessWidthInBytes, p->DataRegisterAddress, p->IndexRegisterAddress);
+            }
+        }
+
+        QString cols[6] = {
+            addrStr,
+            sizeStr,
+            QString("%1h").arg(e.Version, 4, 16, QChar('0')).toUpper(),
+            QString("%1h").arg(e.Checksum, 2, 16, QChar('0')).toUpper(),
+            fitEntryTypeToUString(e.Type),
+            infoStr
+        };
+        for (int j = 0; j < 6; j++) {
+            QTableWidgetItem* item = new QTableWidgetItem(cols[j]);
+            item->setData(Qt::UserRole, QByteArray((const char*)&targetIdx, sizeof(targetIdx)));
+            ui->fitTableWidget->setItem((int)i, j, item);
+        }
+    }
+
+    ui->fitTableWidget->resizeColumnsToContents();
+    ui->fitTableWidget->resizeRowsToContents();
+    updateFitToolbarState();
+}
+
+bool UEFITool::editFitEntryDialog(INTEL_FIT_ENTRY& entry, bool isHeader, bool isNew)
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(isNew ? tr("Add FIT entry") : (isHeader ? tr("Edit FIT header") : tr("Edit FIT entry")));
+    QFormLayout* form = new QFormLayout(&dlg);
+
+    QComboBox* typeCombo = new QComboBox(&dlg);
+    typeCombo->setEditable(true);
+    const UINT8 knownTypes[] = {
+        INTEL_FIT_TYPE_MICROCODE,
+        INTEL_FIT_TYPE_STARTUP_AC_MODULE,
+        INTEL_FIT_TYPE_DIAG_AC_MODULE,
+        INTEL_FIT_TYPE_PLATFORM_BOOT_POLICY,
+        INTEL_FIT_TYPE_FIT_RESET_STATE,
+        INTEL_FIT_TYPE_BIOS_STARTUP_MODULE,
+        INTEL_FIT_TYPE_TPM_POLICY,
+        INTEL_FIT_TYPE_BIOS_POLICY,
+        INTEL_FIT_TYPE_TXT_POLICY,
+        INTEL_FIT_TYPE_BOOT_GUARD_KEY_MANIFEST,
+        INTEL_FIT_TYPE_BOOT_GUARD_BOOT_POLICY,
+        INTEL_FIT_TYPE_CSE_SECURE_BOOT,
+        INTEL_FIT_TYPE_VAB_PROVISIONING_TABLE,
+        INTEL_FIT_TYPE_VAB_KEY_MANIFEST,
+        INTEL_FIT_TYPE_VAB_IMAGE_MANIFEST,
+        INTEL_FIT_TYPE_VAB_IMAGE_HASH_DESCRIPTORS,
+        INTEL_FIT_TYPE_EMPTY
+    };
+    if (isHeader) {
+        typeCombo->addItem("00 - FIT Header", 0);
+        typeCombo->setEnabled(false);
+    }
+    else {
+        int selectIdx = -1;
+        for (size_t i = 0; i < sizeof(knownTypes) / sizeof(knownTypes[0]); i++) {
+            UINT8 t = knownTypes[i];
+            QString label = QString("%1 - %2").arg(t, 2, 16, QChar('0')).toUpper().arg(fitEntryTypeToUString(t));
+            typeCombo->addItem(label, (int)t);
+            if (t == entry.Type)
+                selectIdx = (int)i;
+        }
+        if (selectIdx >= 0)
+            typeCombo->setCurrentIndex(selectIdx);
+        else
+            typeCombo->setEditText(QString("%1").arg(entry.Type, 2, 16, QChar('0')).toUpper());
+    }
+
+    QLineEdit* addrEdit = new QLineEdit(QString("%1").arg((qulonglong)entry.Address, 16, 16, QChar('0')).toUpper(), &dlg);
+    QLineEdit* sizeEdit = new QLineEdit(QString("%1").arg(entry.Size, 6, 16, QChar('0')).toUpper(), &dlg);
+    QLineEdit* verEdit = new QLineEdit(QString("%1").arg(entry.Version, 4, 16, QChar('0')).toUpper(), &dlg);
+    QLineEdit* resEdit = new QLineEdit(QString("%1").arg(entry.Reserved, 2, 16, QChar('0')).toUpper(), &dlg);
+    QCheckBox* csumValidBox = new QCheckBox(tr("Enable checksum (C_V bit)"), &dlg);
+    csumValidBox->setChecked(entry.ChecksumValid != 0);
+    QLineEdit* csumEdit = new QLineEdit(QString("%1").arg(entry.Checksum, 2, 16, QChar('0')).toUpper(), &dlg);
+
+    if (isHeader) {
+        addrEdit->setText("_FIT_   ");
+        addrEdit->setEnabled(false);
+        sizeEdit->setEnabled(false);
+        resEdit->setEnabled(false);
+        csumEdit->setEnabled(false);
+        csumEdit->setToolTip(tr("Automatically recalculated when C_V is checked"));
+    }
+
+    form->addRow(tr("Type (hex):"), typeCombo);
+    form->addRow(tr("Address (hex):"), addrEdit);
+    form->addRow(tr("Size (24-bit hex):"), sizeEdit);
+    form->addRow(tr("Version (hex):"), verEdit);
+    form->addRow(tr("Reserved (hex):"), resEdit);
+    form->addRow(tr("Checksum valid:"), csumValidBox);
+    form->addRow(tr("Checksum (hex):"), csumEdit);
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form->addRow(buttons);
+    connect(buttons, SIGNAL(accepted()), &dlg, SLOT(accept()));
+    connect(buttons, SIGNAL(rejected()), &dlg, SLOT(reject()));
+
+    if (dlg.exec() != QDialog::Accepted)
+        return false;
+
+    bool ok = false;
+    if (!isHeader) {
+        QString typeText = typeCombo->currentText().trimmed().split(' ').first();
+        uint typeVal = typeText.toUInt(&ok, 16);
+        if (!ok || typeVal == 0 || typeVal > 0x7F) {
+            QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Type must be a hex value between 01 and 7F"), QMessageBox::Ok);
+            return false;
+        }
+        entry.Type = (UINT8)typeVal;
+
+        qulonglong addrVal = addrEdit->text().trimmed().toULongLong(&ok, 16);
+        if (!ok) {
+            QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Invalid hex address"), QMessageBox::Ok);
+            return false;
+        }
+        entry.Address = (UINT64)addrVal;
+
+        uint sizeVal = sizeEdit->text().trimmed().toUInt(&ok, 16);
+        if (!ok || sizeVal > 0xFFFFFFU) {
+            QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Invalid 24-bit hex size"), QMessageBox::Ok);
+            return false;
+        }
+        entry.Size = (UINT32)sizeVal;
+
+        uint resVal = resEdit->text().trimmed().toUInt(&ok, 16);
+        if (!ok || resVal > 0xFFU) {
+            QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Invalid 8-bit hex reserved value"), QMessageBox::Ok);
+            return false;
+        }
+        entry.Reserved = (UINT8)resVal;
+
+        uint csumVal = csumEdit->text().trimmed().toUInt(&ok, 16);
+        if (!ok || csumVal > 0xFFU) {
+            QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Invalid 8-bit hex checksum"), QMessageBox::Ok);
+            return false;
+        }
+        entry.Checksum = (UINT8)csumVal;
+    }
+
+    uint verVal = verEdit->text().trimmed().toUInt(&ok, 16);
+    if (!ok || verVal > 0xFFFFU) {
+        QMessageBox::critical(this, tr("Invalid FIT entry"), tr("Invalid 16-bit hex version"), QMessageBox::Ok);
+        return false;
+    }
+    entry.Version = (UINT16)verVal;
+    entry.ChecksumValid = csumValidBox->isChecked() ? 1 : 0;
+
+    return true;
+}
+
+USTATUS UEFITool::applyFitEntries(const std::vector<INTEL_FIT_ENTRY>& entries)
+{
+    if (!model || !ffsOps || !currentFitIndex.isValid())
+        return U_INVALID_PARAMETER;
+
+    UByteArray serialized;
+    UString errMsg;
+    USTATUS res = FitEditor::serializeFitTable(entries, serialized, errMsg);
+    if (res)
+        return res;
+
+    std::vector<std::pair<UString, UModelIndex> > msgs;
+    UModelIndex updatedIdx;
+    res = FitEditor::applyEntriesToModel(model, ffsOps, currentFitIndex, currentFitOffset,
+                                         currentFitStoredCount, entries, updatedIdx, msgs);
+    for (size_t i = 0; i < msgs.size(); i++) {
+        QListWidgetItem* item = new QListWidgetItem(msgs[i].first, NULL, 0);
+        item->setData(Qt::UserRole, QByteArray((const char*)&msgs[i].second, sizeof(msgs[i].second)));
+        ui->builderMessagesListWidget->addItem(item);
+    }
+    if (!msgs.empty()) {
+        enableDock(ui->builderMessagesDock, true);
+        ui->builderMessagesDock->raise();
+    }
+    if (res)
+        return res;
+
+    if (updatedIdx.isValid())
+        currentFitIndex = updatedIdx;
+
+    // Decode canonical sorted + checksummed entries back from serialized buffer
+    currentFitEntries.clear();
+    const size_t count = (size_t)serialized.size() / sizeof(INTEL_FIT_ENTRY);
+    const INTEL_FIT_ENTRY* raw = (const INTEL_FIT_ENTRY*)serialized.constData();
+    for (size_t i = 0; i < count; i++)
+        currentFitEntries.push_back(raw[i]);
+    currentFitStoredCount = (UINT32)currentFitEntries.size();
+    fitManuallyEdited = true;
+
+    refreshFitTableFromEntries();
+    ui->actionSaveImageFile->setEnabled(true);
+    ui->statusBar->showMessage(tr("FIT table updated (%1 entries)").arg((int)currentFitEntries.size()));
+    return U_SUCCESS;
+}
+
+USTATUS UEFITool::regenerateFitMicrocodes()
+{
+    if (!model || !ffsParser || !ffsOps || !currentFitIndex.isValid() || currentFitEntries.empty())
+        return U_INVALID_PARAMETER;
+
+    std::vector<UINT64> ucodeAddrs = FitEditor::collectMicrocodeAddresses(model, ffsParser->getAddressDiff());
+    std::vector<INTEL_FIT_ENTRY> updated;
+    bool changed = false;
+    USTATUS res = FitEditor::regenerateMicrocodeEntries(currentFitEntries, ucodeAddrs, updated, changed);
+    if (res)
+        return res;
+
+    if (!changed) {
+        ui->statusBar->showMessage(tr("FIT microcode entries are already up to date (%1 entries)").arg((int)ucodeAddrs.size()));
+        return U_SUCCESS;
+    }
+
+    return applyFitEntries(updated);
+}
+
+void UEFITool::fitAddEntry()
+{
+    if (!currentFitIndex.isValid() || currentFitEntries.empty())
+        return;
+
+    INTEL_FIT_ENTRY entry = {};
+    entry.Type = INTEL_FIT_TYPE_MICROCODE;
+    entry.Version = 0x0100;
+    if (!editFitEntryDialog(entry, false, true))
+        return;
+
+    std::vector<INTEL_FIT_ENTRY> next = currentFitEntries;
+    next.push_back(entry);
+    USTATUS res = applyFitEntries(next);
+    if (res) {
+        QMessageBox::critical(this, tr("FIT edit failed"), errorCodeToUString(res), QMessageBox::Ok);
+    }
+}
+
+void UEFITool::fitEditEntry()
+{
+    int row = ui->fitTableWidget->currentRow();
+    if (row < 0 || row >= (int)currentFitEntries.size())
+        return;
+
+    INTEL_FIT_ENTRY entry = currentFitEntries[(size_t)row];
+    if (!editFitEntryDialog(entry, row == 0, false))
+        return;
+
+    std::vector<INTEL_FIT_ENTRY> next = currentFitEntries;
+    next[(size_t)row] = entry;
+    USTATUS res = applyFitEntries(next);
+    if (res) {
+        QMessageBox::critical(this, tr("FIT edit failed"), errorCodeToUString(res), QMessageBox::Ok);
+    }
+}
+
+void UEFITool::fitRemoveEntry()
+{
+    int row = ui->fitTableWidget->currentRow();
+    if (row <= 0 || row >= (int)currentFitEntries.size())
+        return;
+
+    std::vector<INTEL_FIT_ENTRY> next = currentFitEntries;
+    next.erase(next.begin() + row);
+    USTATUS res = applyFitEntries(next);
+    if (res) {
+        QMessageBox::critical(this, tr("FIT edit failed"), errorCodeToUString(res), QMessageBox::Ok);
+    }
+}
+
+void UEFITool::fitRegenerateMicrocodes()
+{
+    USTATUS res = regenerateFitMicrocodes();
+    if (res) {
+        QMessageBox::critical(this, tr("FIT regeneration failed"), errorCodeToUString(res), QMessageBox::Ok);
+    }
 }
 
 void UEFITool::showSecurityInfo()

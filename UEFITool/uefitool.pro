@@ -25,6 +25,7 @@ HEADERS += uefitool.h \
  ../common/meparser.h \
  ../common/ffsops.h \
  ../common/ffscompress.h \
+ ../common/fiteditor.h \
  ../common/basetypes.h \
  ../common/descriptor.h \
  ../common/gbe.h \
@@ -106,6 +107,7 @@ SOURCES += uefitool_main.cpp \
  ../common/meparser.cpp \
  ../common/ffsops.cpp \
  ../common/ffscompress.cpp \
+ ../common/fiteditor.cpp \
  ../common/types.cpp \
  ../common/descriptor.cpp \
  ../common/ffs.cpp \
@@ -150,7 +152,7 @@ SOURCES += uefitool_main.cpp \
  ../common/brotli/enc/metablock.c \
  ../common/brotli/enc/static_dict.c \
  ../common/brotli/enc/static_dict_lut.c \
- ../common/brotli/enc/static_init.c \
+ ../common/brotli_enc_static_init.c \
  ../common/brotli/enc/utf8_util.c \
  ../common/LZMA/LzmaCompress.c \
  ../common/LZMA/LzmaDecompress.c \

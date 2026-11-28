@@ -119,7 +119,7 @@ USTATUS UEFIPatch::parsePatchLine(const std::string & rawLine, EFI_GUID & guid, 
     return patches.empty() ? U_NOTHING_TO_PATCH : U_SUCCESS;
 }
 
-USTATUS UEFIPatch::patchFromFile(const UString & inPath, const UString & patchesPath, const UString & outPath)
+USTATUS UEFIPatch::patchFromFile(const UString & inPath, const UString & patchesPath, const UString & outPath, bool autoSyncFit)
 {
     if (!isExistOnFs(patchesPath))
         return U_INVALID_FILE;
@@ -133,17 +133,17 @@ USTATUS UEFIPatch::patchFromFile(const UString & inPath, const UString & patches
     while (std::getline(patchesFile, line))
         lines.push_back(line);
 
-    return applyLinesAndSave(inPath, lines, outPath);
+    return applyLinesAndSave(inPath, lines, outPath, autoSyncFit);
 }
 
-USTATUS UEFIPatch::patchFromArg(const UString & inPath, const UString & patchLine, const UString & outPath)
+USTATUS UEFIPatch::patchFromArg(const UString & inPath, const UString & patchLine, const UString & outPath, bool autoSyncFit)
 {
     std::vector<std::string> lines;
     lines.push_back(std::string(patchLine.toLocal8Bit()));
-    return applyLinesAndSave(inPath, lines, outPath);
+    return applyLinesAndSave(inPath, lines, outPath, autoSyncFit);
 }
 
-USTATUS UEFIPatch::applyLinesAndSave(const UString & inPath, const std::vector<std::string> & lines, const UString & outPath)
+USTATUS UEFIPatch::applyLinesAndSave(const UString & inPath, const std::vector<std::string> & lines, const UString & outPath, bool autoSyncFit)
 {
     if (!isExistOnFs(inPath))
         return U_FILE_OPEN;
@@ -179,6 +179,7 @@ USTATUS UEFIPatch::applyLinesAndSave(const UString & inPath, const std::vector<s
 
     UByteArray reconstructed;
     ffsBuilder->clearMessages();
+    ffsBuilder->setAutoSyncFitMicrocodes(autoSyncFit);
     result = ffsBuilder->build(model->index(0, 0), reconstructed);
     if (result)
         return result;

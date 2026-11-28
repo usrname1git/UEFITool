@@ -31,7 +31,7 @@ public:
 
     USTATUS replace(const UString & inPath, const EFI_GUID & guid, const UINT8 sectionType,
                     const UString & contentPath, const UString & outPath,
-                    bool replaceAsIs = false, bool replaceOnce = true);
+                    bool replaceAsIs = false, bool replaceOnce = true, bool autoSyncFit = true);
 
     std::vector<std::pair<UString, UModelIndex> > getBuilderMessages() const {
         return ffsBuilder ? ffsBuilder->getMessages() : std::vector<std::pair<UString, UModelIndex> >();

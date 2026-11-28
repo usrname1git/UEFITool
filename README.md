@@ -127,10 +127,17 @@ Supported reconstruction coverage:
   `GZip`, `AMD Zlib` (updating `CompressedSize`), and `Brotli` (updating
   `DecompressedSize`), plus `CRC32` GUID-defined section recalculation and NVRAM store
   checksums.
-- Fail-closed checks: root volumes cannot grow past their flash bounds, and fixed files
-  in uncompressed volumes fail reconstruction rather than silently shifting.
-- Known limits: Intel FIT table regeneration and cryptographic re-signing of signed
-  capsules / Boot Guard manifests are not performed.
+- Intel FIT table editing and automatic microcode regeneration (`FitEditor` + FIT dock
+  toolbar): add, edit, or remove FIT entries with ascending-type sorting, 16-byte
+  alignment validation, slot-capacity bounds checking, automatic FIT header `Size` and
+  8-bit `Checksum` (`C_V`) recalculation, and automatic FIT microcode-entry syncing on
+  save whenever uncompressed Intel microcodes are added, replaced, resized, or removed
+  (plus `-nofit` opt-out on `UEFIReplace` / `UEFIPatch`).
+- Fail-closed checks: root volumes cannot grow past their flash bounds, fixed files in
+  uncompressed volumes fail reconstruction rather than silently shifting, and FIT edits
+  never overflow past available empty FIT slots.
+- Known limits: cryptographic re-signing of OEM Aptio signed capsules and Intel Boot
+  Guard Key/Boot Policy manifests requires the OEM private key and is not performed.
 
 Run the native builder regressions without Qt:
 

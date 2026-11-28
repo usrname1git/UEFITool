@@ -32,8 +32,8 @@ public:
     UEFIPatch();
     ~UEFIPatch();
 
-    USTATUS patchFromFile(const UString & inPath, const UString & patchesPath, const UString & outPath);
-    USTATUS patchFromArg(const UString & inPath, const UString & patchLine, const UString & outPath);
+    USTATUS patchFromFile(const UString & inPath, const UString & patchesPath, const UString & outPath, bool autoSyncFit = true);
+    USTATUS patchFromArg(const UString & inPath, const UString & patchLine, const UString & outPath, bool autoSyncFit = true);
 
     std::vector<std::pair<UString, UModelIndex> > getBuilderMessages() const {
         return ffsBuilder ? ffsBuilder->getMessages() : std::vector<std::pair<UString, UModelIndex> >();
@@ -45,7 +45,7 @@ private:
     FfsOperations* ffsOps;
     FfsBuilder* ffsBuilder;
 
-    USTATUS applyLinesAndSave(const UString & inPath, const std::vector<std::string> & lines, const UString & outPath);
+    USTATUS applyLinesAndSave(const UString & inPath, const std::vector<std::string> & lines, const UString & outPath, bool autoSyncFit);
     USTATUS parsePatchLine(const std::string & rawLine, EFI_GUID & guid, UINT8 & sectionType, std::vector<PatchData> & patches);
     USTATUS patchFile(const UModelIndex & index, const EFI_GUID & fileGuid, const UINT8 sectionType, const std::vector<PatchData> & patches);
 };

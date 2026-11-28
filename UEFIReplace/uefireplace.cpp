@@ -37,7 +37,7 @@ UEFIReplace::~UEFIReplace()
 
 USTATUS UEFIReplace::replace(const UString & inPath, const EFI_GUID & guid, const UINT8 sectionType,
                              const UString & contentPath, const UString & outPath,
-                             bool replaceAsIs, bool replaceOnce)
+                             bool replaceAsIs, bool replaceOnce, bool autoSyncFit)
 {
     if (!isExistOnFs(inPath))
         return U_FILE_OPEN;
@@ -63,6 +63,7 @@ USTATUS UEFIReplace::replace(const UString & inPath, const EFI_GUID & guid, cons
 
     UByteArray reconstructed;
     ffsBuilder->clearMessages();
+    ffsBuilder->setAutoSyncFitMicrocodes(autoSyncFit);
     result = ffsBuilder->build(model->index(0, 0), reconstructed);
     if (result)
         return result;

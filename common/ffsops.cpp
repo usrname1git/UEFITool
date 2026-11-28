@@ -271,7 +271,12 @@ USTATUS FfsOperations::insert(const UModelIndex & index, const UByteArray & data
         : model->headerSize(parent);
 
     const UINT8 parentType = model->type(parent);
-    if (parentType == Types::Volume) {
+    if ((mode == CREATE_MODE_BEFORE || mode == CREATE_MODE_AFTER) && model->type(index) == Types::IntelMicrocode) {
+        result = parser.parseIntelMicrocodeHeader(data, localOffset, index, created, mode);
+        if (result)
+            return result;
+    }
+    else if (parentType == Types::Volume) {
         if (model->subtype(parent) != Subtypes::Ffs2Volume && model->subtype(parent) != Subtypes::Ffs3Volume)
             return U_NOT_IMPLEMENTED;
         if ((UINT32)data.size() < sizeof(EFI_FFS_FILE_HEADER))
@@ -436,6 +441,13 @@ USTATUS FfsOperations::replace(const UModelIndex & index, const UByteArray & dat
             return result;
         result = parser.parseSectionBody(created);
         if (result && result != U_VOLUMES_NOT_FOUND && result != U_INVALID_VOLUME && result != U_STORES_NOT_FOUND)
+            return result;
+    }
+    else if (type == Types::IntelMicrocode) {
+        if (mode != REPLACE_MODE_AS_IS)
+            return U_NOT_IMPLEMENTED;
+        result = parser.parseIntelMicrocodeHeader(data, localOffset, index, created, CREATE_MODE_AFTER);
+        if (result)
             return result;
     }
     else if (type == Types::VssStore || type == Types::Vss2Store || type == Types::FtwStore

@@ -42,6 +42,7 @@ SET(PROJECT_SOURCES
  ../common/meparser.cpp
  ../common/ffsops.cpp
  ../common/ffscompress.cpp
+ ../common/fiteditor.cpp
  ../common/types.cpp
  ../common/descriptor.cpp
  ../common/ffs.cpp

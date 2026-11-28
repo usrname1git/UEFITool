@@ -46,6 +46,7 @@ ADD_EXECUTABLE(builder_regression_tests
  ../common/ffsops.cpp
  ../common/ffsbuilder.cpp
  ../common/ffscompress.cpp
+ ../common/fiteditor.cpp
  ../common/LZMA/LzmaCompress.c
  ../common/LZMA/SDK/C/LzFind.c
  ../common/LZMA/SDK/C/LzmaEnc.c

@@ -24,7 +24,7 @@ int main(int argc, char *argv[])
 {
     if (argc < 5) {
         std::cout << "UEFIReplace " PROGRAM_VERSION " - UEFI image file replacement utility" << std::endl << std::endl
-                  << "Usage: UEFIReplace image_file guid section_type contents_file [-o output] [-all] [-asis]" << std::endl;
+                  << "Usage: UEFIReplace image_file guid section_type contents_file [-o output] [-all] [-asis] [-nofit]" << std::endl;
         return U_SUCCESS;
     }
 
@@ -50,6 +50,7 @@ int main(int argc, char *argv[])
 
     bool replaceOnce = true;
     bool replaceAsIs = false;
+    bool autoSyncFit = true;
     for (int i = 5; i < argc; i++) {
         if ((std::strcmp(argv[i], "-o") == 0 || std::strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
             outPath = UString(argv[++i]);
@@ -60,6 +61,9 @@ int main(int argc, char *argv[])
         else if (std::strcmp(argv[i], "-asis") == 0) {
             replaceAsIs = true;
         }
+        else if (std::strcmp(argv[i], "-nofit") == 0) {
+            autoSyncFit = false;
+        }
         else {
             std::cerr << "Unknown option: " << argv[i] << std::endl;
             return U_INVALID_PARAMETER;
@@ -67,7 +71,7 @@ int main(int argc, char *argv[])
     }
 
     UEFIReplace r;
-    USTATUS result = r.replace(inPath, guid, sectionType, contentPath, outPath, replaceAsIs, replaceOnce);
+    USTATUS result = r.replace(inPath, guid, sectionType, contentPath, outPath, replaceAsIs, replaceOnce, autoSyncFit);
 
     auto msgs = r.getBuilderMessages();
     for (size_t i = 0; i < msgs.size(); i++) {

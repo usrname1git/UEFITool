@@ -25,8 +25,11 @@ class FfsBuilder
 {
 public:
     FfsBuilder(const TreeModel * treeModel)
-        : model(treeModel), oldPeiCoreEntryPoint(0), newPeiCoreEntryPoint(0) {}
+        : model(treeModel), oldPeiCoreEntryPoint(0), newPeiCoreEntryPoint(0), autoSyncFitMicrocodes(true) {}
     ~FfsBuilder() {}
+
+    void setAutoSyncFitMicrocodes(bool enabled) { autoSyncFitMicrocodes = enabled; }
+    bool getAutoSyncFitMicrocodes() const { return autoSyncFitMicrocodes; }
 
     std::vector<std::pair<UString, UModelIndex> > getMessages() const { return messagesVector; }
     void clearMessages() { messagesVector.clear(); }
@@ -37,6 +40,7 @@ private:
     const TreeModel* model;
     UINT32 oldPeiCoreEntryPoint;
     UINT32 newPeiCoreEntryPoint;
+    bool autoSyncFitMicrocodes;
     std::vector<std::pair<UString, UModelIndex> > messagesVector;
     void msg(const UString & message, const UModelIndex &index = UModelIndex()) {
         messagesVector.push_back(std::pair<UString, UModelIndex>(message, index));
